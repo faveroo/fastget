@@ -592,7 +592,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &pending).unwrap();
         assert!(ResumeState::open(&output, &id, 1, 8).is_err());
         assert!(discard_state(&output).is_err());
-        assert!(fs::symlink_metadata(pending).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(pending)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert!(!outside.exists());
     }
 
