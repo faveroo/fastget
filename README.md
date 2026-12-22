@@ -59,6 +59,6 @@ python3 benchmarks/v2/run.py --binary target/release/fastget --large --resume-te
 
 Raw observations: [CSV](benchmarks/v2/results/runs.csv).
 
-The v0.5 [comparison harness](benchmarks/v5/) measures equivalent final SHA-256 verification for each client. See the [changelog](CHANGELOG.md) for release changes.
+The [v0.5 comparative results](benchmarks/v5/results/README.md) measured all clients with final SHA-256 verification included. At 1 GiB with four workers and no shared cap, v0.5 took 1.566 s versus v0.4's 2.447 s, curl plus SHA-256's 1.795 s and aria2 plus SHA-256's 2.332 s. On a shared 256 MiB/s cap, v0.5 took 5.054 s versus v0.4's 5.342 s. The initial sequential regression was not reproduced in a seven-pair follow-up (median 1.568 s to 0.925 s), but host variability is substantial. See the [reproduction harness](benchmarks/v5/) and raw runs, including fresh resume-enabled tests. All 137 measured outputs matched size and SHA-256. See the [changelog](CHANGELOG.md) for release changes.
 
 See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md), [product roadmap](docs/roadmap.md), and [pilot criteria](docs/pilot.md).

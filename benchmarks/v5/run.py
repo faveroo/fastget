@@ -76,6 +76,8 @@ def main():
     p.add_argument("--aria2", type=Path, help="optional trusted aria2c executable")
     p.add_argument("--mode", choices=("fixed", "resume-on"), default="fixed",
                    help="resume-on benchmarks fresh resume-enabled downloads, not restarts")
+    p.add_argument("--paired-fastget-only", action="store_true",
+                   help="one-worker paired comparisons only, randomly ordering versions in each pair")
     args = p.parse_args()
     if not sys.platform.startswith("linux") or min(*args.sizes, args.reps, args.shared_mib_sec) < 1:
         p.error("Linux and positive numeric options are required")
@@ -92,6 +94,8 @@ def main():
                ("v0.5", candidate, 4), ("curl", curl, 1)]
     if aria:
         clients += [("aria2", aria, 4)]
+    if args.paired_fastget_only:
+        clients = clients[:2]
     args.output_dir.mkdir(parents=True, exist_ok=True)
     hashes = {size: digest(size * MIB) for size in args.sizes}
     tmp_fs = subprocess.run(["findmnt", "-no", "FSTYPE", "-T", tempfile.gettempdir()],
@@ -103,7 +107,18 @@ def main():
     matrix = [(size, profile, client, executable, workers, rep)
               for size in args.sizes for profile in args.profiles for client, executable, workers in clients
               for rep in range(1, args.reps + 1)]
-    random.Random(2026).shuffle(matrix)
+    rng = random.Random(2026)
+    if args.paired_fastget_only:
+        pairs = [(size, profile, rep) for size in args.sizes for profile in args.profiles
+                 for rep in range(1, args.reps + 1)]
+        rng.shuffle(pairs)
+        matrix = []
+        for size, profile, rep in pairs:
+            order = clients.copy()
+            rng.shuffle(order)
+            matrix.extend((size, profile, client, executable, workers, rep) for client, executable, workers in order)
+    else:
+        rng.shuffle(matrix)
     for size, profile, client, executable, workers, rep in matrix:
         sha = hashes[size]
         with Server(size * MIB, '"' + sha + '"', args.shared_mib_sec if profile == "shared" else 0, 0) as server, \
@@ -159,6 +174,7 @@ def main():
     lines = ["# v0.4 vs. v0.5 performance", "",
              f"- Linux {platform.release()} {platform.machine()}; {cpu}; temporary storage: {tmp_fs}.",
              f"- {args.reps} randomized repetitions per configuration; medians below.",
+             "- Focused one-worker comparisons pair the versions at each repetition." if args.paired_fastget_only else "- Configurations and clients are shuffled.",
              f"- Mode: `{args.mode}`; shared cap {args.shared_mib_sec} MiB/s aggregate, not per connection.",
              "- Synthetic loopback HTTP/1.1; no WAN/TLS or physical disk claims.",
              "- Fastget verifies the expected SHA-256 internally; curl/aria2 time includes running sha256sum after download.",
