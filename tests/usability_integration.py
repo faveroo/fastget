@@ -329,5 +329,63 @@ class UsabilityTest(unittest.TestCase):
                     self.assertFalse(dest.exists())
 
 
+
+    def test_script_contract_success_runtime_and_parser_errors(self):
+        with tempfile.TemporaryDirectory() as temp, serve() as (base, *_):
+            root = Path(temp)
+            dest = root / "verified.bin"
+            result = invoke(base + "/file", "-o", dest, "-w", 1,
+                            "--sha256", CHECKSUM, "--json")
+            self.assertEqual(result.stderr, "")
+            report = self.ok(result)
+            for key in ("bytes", "workers", "reused_bytes", "retries"):
+                self.assertIs(type(report[key]), int, key)
+                self.assertGreaterEqual(report[key], 0)
+            self.assertIn(type(report["elapsed_seconds"]), (int, float))
+            self.assertGreaterEqual(report["elapsed_seconds"], 0)
+            self.assertIs(report["cache_hit"], False)
+            self.assertEqual(report["bytes"], len(SMALL))
+            self.assertEqual(report["sha256"], CHECKSUM)
+            self.assertEqual(dest.read_bytes(), SMALL)
+
+            bad = root / "bad-digest.bin"
+            result = invoke(base + "/file", "-o", bad, "--sha256",
+                            "0" * 64, "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.invalid(result)
+            self.assertFalse(bad.exists())
+
+            result = invoke(base + "/file", "-o", root / "invalid.bin",
+                            "--workers", "0", "--json")
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertTrue(result.stderr)
+            self.assertFalse((root / "invalid.bin").exists())
+
+    def test_script_contract_partial_manifest_failure(self):
+        with tempfile.TemporaryDirectory() as temp, serve() as (base, *_):
+            root = Path(temp)
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"jobs": [
+                {"url": base + "/file", "output": "good.bin", "sha256": CHECKSUM},
+                {"url": base + "/file", "output": "bad.bin", "sha256": "0" * 64},
+            ]}), encoding="utf-8")
+            output = root / "downloads"
+            result = invoke("manifest", manifest, "--output-dir", output, "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["failed"], 1)
+            good, bad = summary["jobs"]
+            self.assertEqual([good["job"], bad["job"]], [1, 2])
+            self.assertIsNone(good["error"])
+            self.assertEqual(good["report"]["sha256"], CHECKSUM)
+            self.assertIsNone(bad["report"])
+            self.assertIsInstance(bad["error"], str)
+            self.assertEqual((output / "good.bin").read_bytes(), SMALL)
+            self.assertFalse((output / "bad.bin").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
