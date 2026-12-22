@@ -1,0 +1,24 @@
+{
+  "size_bytes": 134217728,
+  "interruption_s": 0.5803714319999926,
+  "resume_s": 4.111892539999872,
+  "status_before": {
+    "completed_parts": 2,
+    "exists": true,
+    "state_version": 1,
+    "total_bytes": 134217728,
+    "total_parts": 16
+  },
+  "report": {
+    "bytes": 134217728,
+    "cache_hit": false,
+    "elapsed_seconds": 4.106390062,
+    "retries": 0,
+    "reused_bytes": 16777216,
+    "sha256": "43108b528600548189ba4893bffd2712f35a5caad8866e192b1c8ac3c8340000",
+    "workers": 1
+  },
+  "status_after": {
+    "exists": false
+  }
+}
