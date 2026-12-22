@@ -29,6 +29,10 @@ After building, use `cargo install --path . --locked` to put the CLI on your PAT
 - On successful transfers, the final SHA-256 and byte count are reported; a provided expected digest must match before publication. Existing outputs are not overwritten. Use `--json` for scripts.
 - Manifest jobs limit concurrent files; each file has its own worker ceiling. Cache hits are rehashed and copied safely, never treated as trusted merely because the name matches. Keep cache/output roots separate; a corrupt cache entry is not trusted or automatically overwritten.
 
+## Performance architecture
+
+The transfer uses bounded write buffers (up to 256 KiB per worker). Multipart mode always computes the final SHA-256; persistent resume additionally hashes each checkpoint. The final scan uses a bounded 1 MiB buffer. No integrity check is skipped to improve timings.
+
 ## Verification and benchmarks
 
 ```sh
@@ -38,6 +42,7 @@ cargo test --locked
 cargo build --release --locked
 python3 tests/cli_integration.py target/release/fastget
 python3 tests/roadmap_integration.py target/release/fastget
+python3 tests/performance_integration.py target/release/fastget
 ```
 
 On Windows, use `target/release/fastget.exe` and `python`. Test tooling uses Python 3.11+. CI validates Linux and Windows and produces executable artifacts with SHA-256 files.
@@ -53,5 +58,7 @@ python3 benchmarks/v2/run.py --binary target/release/fastget --large --resume-te
 ```
 
 Raw observations: [CSV](benchmarks/v2/results/runs.csv).
+
+The v0.5 [comparison harness](benchmarks/v5/) measures equivalent final SHA-256 verification for each client. See the [changelog](CHANGELOG.md) for release changes.
 
 See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md), [product roadmap](docs/roadmap.md), and [pilot criteria](docs/pilot.md).

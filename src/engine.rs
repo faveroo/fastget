@@ -9,14 +9,14 @@ use reqwest::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncSeekExt, AsyncWriteExt, BufWriter},
 };
 
 pub struct DownloadOptions {
@@ -127,15 +127,25 @@ fn content_range(reply: &Response) -> Result<(u64, u64, u64)> {
     Ok(parsed)
 }
 
+const WRITE_BUFFER: usize = 256 * 1024;
+const HASH_BUFFER: usize = 1024 * 1024;
+
 async fn write_body(
     mut reply: Response,
     file: &mut File,
     expected: Option<u64>,
     limiter: &RateLimiter,
-) -> Result<(u64, String)> {
+    needs_digest: bool,
+) -> Result<(u64, Option<String>)> {
     identity(&reply)?;
     let mut count = 0u64;
-    let mut digest = Sha256::new();
+    let mut digest = needs_digest.then(Sha256::new);
+    // Reqwest may deliver many small frames; coalesce them into bounded disk
+    // writes. Each attempt owns its buffer, so a retry never flushes stale bytes.
+    let capacity = expected
+        .map(|size| size.min(WRITE_BUFFER as u64) as usize)
+        .unwrap_or(WRITE_BUFFER);
+    let mut writer = BufWriter::with_capacity(capacity, file);
     while let Some(chunk) = reply.chunk().await.map_err(|e| e.without_url())? {
         count = count
             .checked_add(chunk.len() as u64)
@@ -144,27 +154,38 @@ async fn write_body(
             return Err(error("response body exceeds requested size"));
         }
         limiter.acquire(chunk.len()).await;
-        file.write_all(&chunk).await?;
-        digest.update(&chunk);
+        writer.write_all(&chunk).await?;
+        if let Some(digest) = &mut digest {
+            digest.update(&chunk);
+        }
     }
-    file.flush().await?;
     if expected.is_some_and(|n| n != count) {
         return Err(error("response body shorter than expected"));
     }
-    Ok((count, format!("{:x}", digest.finalize())))
+    writer.flush().await?;
+    Ok((
+        count,
+        digest.map(|digest| format!("{:x}", digest.finalize())),
+    ))
 }
 
-async fn hash_file(file: &mut File, offset: u64, mut remaining: u64) -> io::Result<String> {
-    file.seek(SeekFrom::Start(offset)).await?;
-    let mut buffer = vec![0; 256 * 1024];
-    let mut digest = Sha256::new();
-    while remaining > 0 {
-        let count = remaining.min(buffer.len() as u64) as usize;
-        file.read_exact(&mut buffer[..count]).await?;
-        digest.update(&buffer[..count]);
-        remaining -= count as u64;
-    }
-    Ok(format!("{:x}", digest.finalize()))
+async fn hash_file(mut file: std::fs::File, offset: u64, mut remaining: u64) -> io::Result<String> {
+    // One blocking task for the whole scan instead of one async filesystem
+    // dispatch per buffer. In every case read exactly the validated byte range.
+    tokio::task::spawn_blocking(move || {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut buffer = vec![0; remaining.min(HASH_BUFFER as u64) as usize];
+        let mut digest = Sha256::new();
+        while remaining > 0 {
+            let count = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])?;
+            digest.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 fn split(total: u64, workers: usize) -> Vec<(u64, u64)> {
@@ -387,7 +408,8 @@ async fn range_part(
     (start, end): (u64, u64),
     file: &mut File,
     limiter: &RateLimiter,
-) -> Result<(u64, String)> {
+    needs_digest: bool,
+) -> Result<(u64, Option<String>)> {
     let reply = send(
         get(client, &target.url)
             .header(header::RANGE, format!("bytes={start}-{end}"))
@@ -405,7 +427,7 @@ async fn range_part(
         return Err(error("range Content-Length does not match"));
     }
     file.seek(SeekFrom::Start(start)).await?;
-    write_body(reply, file, Some(expected), limiter).await
+    write_body(reply, file, Some(expected), limiter, needs_digest).await
 }
 
 async fn full_body(
@@ -422,7 +444,11 @@ async fn full_body(
     let expected = length(&reply)?;
     let mut file = File::from_std(stage.open()?);
     file.set_len(0).await?;
-    write_body(reply, &mut file, expected, limiter).await
+    let (bytes, digest) = write_body(reply, &mut file, expected, limiter, true).await?;
+    Ok((
+        bytes,
+        digest.ok_or_else(|| error("missing full response digest"))?,
+    ))
 }
 
 pub async fn transfer(options: TransferOptions) -> Result<TransferReport> {
@@ -512,12 +538,11 @@ pub async fn transfer_with_progress(
         let mut pending = Vec::new();
         let mut verified = 0;
         progress(0, target.size);
-        let mut hash_handle = File::from_std(stage.open()?);
         for (ix, &(first, last)) in ranges.iter().enumerate() {
             if let Storage::Resume(state) = &mut stage {
                 if let Some(saved) = state.completed()[ix].as_deref() {
                     let len = last - first + 1;
-                    match hash_file(&mut hash_handle, first, len).await {
+                    match hash_file(state.open_data()?, first, len).await {
                         Ok(actual) if actual == saved => {
                             reused_bytes += len;
                             verified += len;
@@ -540,6 +565,7 @@ pub async fn transfer_with_progress(
         );
         let mut peak = 0;
         let mut offset = 0;
+        let needs_digest = matches!(stage, Storage::Resume(_));
         while offset < pending.len() {
             let end = (offset + adaptive.workers()).min(pending.len());
             // Open all handles before polling futures so manifest can be updated independently;
@@ -563,7 +589,7 @@ pub async fn transfer_with_progress(
                 let span = ranges[ix];
                 let (count, digest) = retry(retries, || async {
                     let mut handle = file.lock().await;
-                    range_part(direct, target, span, &mut handle, limiter).await
+                    range_part(direct, target, span, &mut handle, limiter, needs_digest).await
                 })
                 .await?;
                 Ok::<_, Error>((ix, count, digest))
@@ -573,7 +599,10 @@ pub async fn transfer_with_progress(
                 let (ix, count, digest) = result?;
                 wave_bytes += count;
                 if let Storage::Resume(state) = &mut stage {
-                    state.record(ix, digest)?;
+                    state.record(
+                        ix,
+                        digest.ok_or_else(|| error("missing resume part digest"))?,
+                    )?;
                 }
                 verified += count;
                 progress(verified, target.size);
@@ -585,8 +614,7 @@ pub async fn transfer_with_progress(
             );
             offset = end;
         }
-        let digest = hash_file(&mut hash_handle, 0, target.size).await?;
-        drop(hash_handle);
+        let digest = hash_file(stage.open()?, 0, target.size).await?;
         (stage, target.size, peak, digest)
     } else {
         let stage = make_stage(&options.output)?;

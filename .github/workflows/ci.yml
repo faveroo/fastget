@@ -29,10 +29,12 @@ jobs:
         run: |
           python3 tests/cli_integration.py ${{ matrix.executable }}
           python3 tests/roadmap_integration.py ${{ matrix.executable }}
+          python3 tests/performance_integration.py ${{ matrix.executable }}
       - if: runner.os == 'Windows'
         run: |
           python tests/cli_integration.py ${{ matrix.executable }}
           python tests/roadmap_integration.py ${{ matrix.executable }}
+          python tests/performance_integration.py ${{ matrix.executable }}
       - name: Prepare binary and SHA-256
         shell: bash
         run: |
