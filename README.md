@@ -17,7 +17,7 @@ Use `--workers 1` for sequential downloads. The default is four workers (CLI lim
 
 Fastget probes the server with `Range: bytes=0-0`. If the server supports byte ranges and supplies a strong ETag, it splits the file into disjoint ranges and streams them concurrently into a staged file. It checks HTTP status, range boundaries, representation identity, and byte counts before publishing that file. When the server ignores the range or lacks a usable validator, it downloads sequentially. Downloads do not require loading the entire file into RAM.
 
-Parallel transfers may help when connection throughput is individually limited, but will not exceed the shared network or disk bottleneck. See the reproducible benchmark harness in [benchmarks/](benchmarks/).
+Parallel transfers may help when connection throughput is individually limited, but will not exceed the shared network or disk bottleneck. The initial local benchmark covered 1, 16 and 64 MiB with 1, 2, 4 and 8 workers and three repeats in each network profile (72 downloads, all SHA-256 verified). Under a 16 MiB/s cap per response, the 64 MiB transfer went from 4.0404 s (one worker) to 0.5172 s (eight workers). Uncapped loopback showed no consistent eight-worker benefit. These are synthetic results on Linux with tmpfs, not WAN or physical disk performance. See the [full report](benchmarks/results/README.md), [raw CSV](benchmarks/results/runs.csv) and [harness](benchmarks/run.py).
 
 ## Verification
 
