@@ -42,6 +42,16 @@ python3 tests/roadmap_integration.py target/release/fastget
 
 On Windows, use `target/release/fastget.exe` and `python`. Test tooling uses Python 3.11+. CI validates Linux and Windows and produces executable artifacts with SHA-256 files.
 
-The [historical v0.1 results](benchmarks/results/README.md) used local HTTP and tmpfs on commit `c409707df6678f1e021e826b0556e199251291ba` (check out that revision to reproduce the original harness and binary). They showed 7.81× speedup for 64 MiB with a 16 MiB/s cap **per response**, not a shared network. These are synthetic results, not WAN or physical disk claims. The [new comparison harness](benchmarks/v2/) extends the controlled scenarios.
+The [historical v0.1 results](benchmarks/results/README.md) used local HTTP and tmpfs on commit `c409707df6678f1e021e826b0556e199251291ba` (check out that revision to reproduce the original harness and binary). They showed 7.81× speedup for 64 MiB with a 16 MiB/s cap **per response**, not a shared network. These are synthetic results, not WAN or physical disk claims. The [v0.4 benchmark report](benchmarks/v2/results/README.md) records 129 successful, independently verified transfers on synthetic loopback: 1 MiB to 1 GiB, a shared bandwidth cap, simulated request latency, and process interruption/recovery.
 
-See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md) and [product roadmap](docs/roadmap.md).
+At 256 MiB and a 64 MiB/s shared server cap, the four-worker downloader took 4.37 s versus curl's 4.55 s (median). On uncapped 1 GiB, curl was faster (0.49 s vs. 0.99 s for Fastget one worker). Fastget hashes internally as part of transfer; curl's independent verification is outside its measured duration. Resuming from verified chunks trades some retransmission for representation and per-chunk checks. Throughput alone does not establish superiority.
+
+Reproduce the comparison on Linux using:
+
+```sh
+python3 benchmarks/v2/run.py --binary target/release/fastget --large --resume-test
+```
+
+Raw observations: [CSV](benchmarks/v2/results/runs.csv).
+
+See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md), [product roadmap](docs/roadmap.md), and [pilot criteria](docs/pilot.md).

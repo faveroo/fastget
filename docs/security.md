@@ -13,3 +13,9 @@ Fastget is a local command-line client, not a listening service. Run it as a reg
 ## Testing policy
 
 Security/correctness outrank throughput. Do not claim the engine is production-hardened based solely on a synthetic benchmark. Compare sequential and parallel transfer with identical payload, latency, server constraints and hash validation. Test process interruption, changed version, malformed range, truncated body, local state corruption, existing output and symlink cases.
+
+## Limits
+
+Process-kill recovery is tested; sudden power loss on every filesystem is not. A server without a strong ETag and usable range support falls back to a new sequential transfer, so that transfer may need to restart after failure. A changed signed URL may also invalidate the resume identity. When a server supplies neither a trustworthy length nor an expected hash, a clean end-of-stream cannot prove that the server delivered the intended complete artifact. Use an expected digest for auditable downloads.
+
+Windows reparse points and hard-linked resume entries are rejected, but cleanup after successful publication remains best-effort. Use user-controlled directories and local filesystems; don't infer power-loss safety on network shares or all Windows filesystems from the unit and integration tests.

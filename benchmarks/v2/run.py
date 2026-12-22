@@ -63,6 +63,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("ETag", etag)
         self.send_header("Content-Length", str(end - first + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {first}-{end}/{size}")
         self.end_headers()
         if not body:
             return
@@ -218,17 +220,30 @@ def main():
         writer.writerows(rows)
     with binary.open("rb") as f:
         identity = hashlib.file_digest(f, "sha256").hexdigest()
+    cpu_model = platform.machine()
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        model = re.search(r"^model name\s*:\s*(.+)$", cpuinfo.read_text(), re.MULTILINE)
+        if model:
+            cpu_model = model[1]
+    temp_fs = "unknown"
+    if shutil.which("findmnt"):
+        temp_fs = subprocess.run(["findmnt", "-no", "FSTYPE", "-T", tempfile.gettempdir()],
+                                 capture_output=True, text=True).stdout.strip() or temp_fs
     info = [
         "# Fastget comparative benchmark", "",
-        f"- Linux {platform.machine()}, kernel {platform.release()}; {a.reps} randomized repetitions.",
+        f"- Linux {platform.machine()}, kernel {platform.release()}; CPU: {cpu_model}; temporary filesystem: {temp_fs}.",
+        f"- {a.reps} randomized repetitions per configuration.",
         f"- Fastget binary SHA-256: `{identity}`.",
         "- One shared server upload cap (64 MiB/s total) on capped profiles, across client connections.",
         "- Latency profile also adds 40 ms per HTTP request before headers; not network RTT emulation.",
         f"- Restart profile (if selected): SIGKILL after {KILL_AFTER} s at shared 16 MiB/s + 20 ms/request, then resume.",
         "- Times are end-to-end CLI durations, summed across both processes on restart; artificial 250 ms pause excluded.",
         "- All outputs are verified externally outside timing. Fastget also computes SHA-256 internally as part of its normal transfer; curl/aria2 do not.",
+        "- Fastget uses `--no-resume` outside the restart profile; adaptive mode uses fixed-size work segments and can vary active concurrency.",
+        "- Curl resume uses the existing byte offset but not Fastget’s identity and per-chunk hash checks. Results use a stable fixture and do not compare equivalent guarantees.",
         "- Server byte counts include probes and bytes handed to sockets that a killed process might not persist. Excess is application bytes beyond file size, not TCP retransmissions.",
-        "- RSS is per-process peak from wait4 (max across attempts); CPU sums user and system time.",
+        "- Raw RSS is wait4 peak (max across attempts); if values share the launcher floor, treat RSS as inconclusive. CPU sums user and system time.",
         f"- curl: {subprocess.check_output([curl, '--version'], text=True).splitlines()[0] if curl else 'not available'}. Single file, one stream.",
         f"- aria2: {subprocess.check_output([aria, '--version'], text=True).splitlines()[0] if aria else 'not available; not benchmarked'}.",
         "- Synthetic HTTP over loopback; no TLS, WAN, or physical disk claim.",
@@ -240,6 +255,14 @@ def main():
         group = [r for r in rows if r[:3] == (mode, size, client)]
         seconds, rate, cpu, rss, excess = (statistics.median(r[i] for r in group) for i in (4, 5, 6, 7, 10))
         info.append(f"| {mode} | {size} | {client} | {seconds:.4f} | {rate:.1f} | {cpu:.4f} | {rss:.0f} | {excess:.0f} |")
+    if a.resume_test:
+        info += ["", "## Restart details", "", "| Client | Median reused (MiB) | Median excess (MiB) | Workers |",
+                 "|---|---:|---:|---:|"]
+        for client in sorted(set(r[2] for r in rows if r[0] == "restart")):
+            group = [r for r in rows if r[0] == "restart" and r[2] == client]
+            reused, excess = (statistics.median(r[i] for r in group) / MIB for i in (13, 10))
+            workers = ", ".join(map(str, sorted({r[14] for r in group})))
+            info.append(f"| {client} | {reused:.2f} | {excess:.2f} | {workers} |")
     info += ["", f"All {len(rows)} completed outputs matched the fixture byte count and SHA-256."]
     (a.output_dir / "README.md").write_text("\n".join(info) + "\n", encoding="utf-8")
 
