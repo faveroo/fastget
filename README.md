@@ -1,35 +1,47 @@
 # Fastget
 
-A lightweight, local-first HTTP multipart download engine and command-line tool in Rust.
+A resumable, verifiable HTTP download engine in Rust for large artifacts and automation.
 
-## Getting started
+## Get started
 
-Install a current stable Rust toolchain, then build and run:
+Install current stable Rust, clone this repository, then run:
 
 ```sh
 cargo build --release --locked
 cargo run --release --locked -- https://example.com/archive.zip -o archive.zip -w 4
 ```
 
-Use `--workers 1` for sequential downloads. The default is four workers (CLI limit: 16). The URL must be a direct HTTP(S) file endpoint; redirects are intentionally rejected. Existing destination files are never overwritten.
-
-## How it works
-
-Fastget probes the server with `Range: bytes=0-0`. If the server supports byte ranges and supplies a strong ETag, it splits the file into disjoint ranges and streams them concurrently into a staged file. It checks HTTP status, range boundaries, representation identity, and byte counts before publishing that file. When the server ignores the range or lacks a usable validator, it downloads sequentially. Downloads do not require loading the entire file into RAM.
-
-Parallel transfers may help when connection throughput is individually limited, but will not exceed the shared network or disk bottleneck. The initial local benchmark covered 1, 16 and 64 MiB with 1, 2, 4 and 8 workers and three repeats in each network profile (72 downloads, all SHA-256 verified). Under a 16 MiB/s cap per response, the 64 MiB transfer went from 4.0404 s (one worker) to 0.5172 s (eight workers). Uncapped loopback showed no consistent eight-worker benefit. These are synthetic results on Linux with tmpfs, not WAN or physical disk performance. See the [full report](benchmarks/results/README.md), [raw CSV](benchmarks/results/runs.csv) and [harness](benchmarks/run.py).
-
-## Verification
+Replace the example URL with a file you are authorized to download. Use `--sha256 EXPECTED_DIGEST` when the publisher provides a trusted 64-character SHA-256 digest.
 
 ```sh
+fastget URL -o archive.zip --workers 8 --adaptive --json
+fastget URL -o archive.zip --workers 4 --max-rate 10485760
+fastget manifest manifest.json --output-dir downloads --cache-dir cache --jobs 2 --json
+```
+
+After building, use `cargo install --path . --locked` to put the CLI on your PATH (or run the executable from `target/release`). The first command reports a machine-readable result; the second paces file consumption at 10 MiB/s across workers of that download. The third processes a manifest with required hashes and an optional content-addressed local cache. See [manifest format](examples/manifest.json) (replace the sample URL and dummy hash).
+
+## Behavior
+
+- Range support is probed; strong ETags and exact content ranges protect against mixed versions. If the server lacks a usable validator or ignores ranges, the engine uses a single full transfer.
+- Resume is on by default for compatible range servers. Completed chunks and their hashes are checkpointed, then revalidated on restart. Repeat the same command after an interruption. A changed resource or URL may require a fresh output/state. Use `--no-resume` for a disposable transfer.
+- HTTP retries are bounded. Adaptive mode starts conservatively, increases workers only when observed throughput improves, and reduces workers after congestion; `--workers` is a ceiling. When a fixed rate cap is enabled the engine uses fixed concurrency.
+- On successful transfers, the final SHA-256 and byte count are reported; a provided expected digest must match before publication. Existing outputs are not overwritten. Use `--json` for scripts.
+- Manifest jobs limit concurrent files; each file has its own worker ceiling. Cache hits are rehashed and copied safely, never treated as trusted merely because the name matches. Keep cache/output roots separate; a corrupt cache entry is not trusted or automatically overwritten.
+
+## Verification and benchmarks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
 python3 tests/cli_integration.py target/release/fastget
-python3 benchmarks/run.py --binary target/release/fastget
+python3 tests/roadmap_integration.py target/release/fastget
 ```
 
-On Windows, use `target/release/fastget.exe`. Python 3.11+ is required for the local fixtures.
+On Windows, use `target/release/fastget.exe` and `python`. Test tooling uses Python 3.11+. CI validates Linux and Windows and produces executable artifacts with SHA-256 files.
 
-## Scope
+The [historical v0.1 results](benchmarks/results/README.md) used local HTTP and tmpfs on commit `c409707df6678f1e021e826b0556e199251291ba` (check out that revision to reproduce the original harness and binary). They showed 7.81× speedup for 64 MiB with a 16 MiB/s cap **per response**, not a shared network. These are synthetic results, not WAN or physical disk claims. The [new comparison harness](benchmarks/v2/) extends the controlled scenarios.
 
-CLI-first v0.1. Resume/pause, persistent metadata, progress UI, redirect policy and retry/backoff are candidates for a later release. Transfer checks validate the HTTP response; they are not a cryptographic authenticity check against a trusted digest. The benchmark and integration fixture compare actual file bytes.
+See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md) and [product roadmap](docs/roadmap.md).

@@ -1,11 +1,22 @@
 [package]
 name = "fastget"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
+rust-version = "1.89"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+httpdate = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

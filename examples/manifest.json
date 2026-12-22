@@ -1,0 +1,10 @@
+{
+  "jobs": [
+    {
+      "url": "https://example.com/artifacts/app.tar.gz",
+      "output": "release/app.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "workers": 4
+    }
+  ]
+}

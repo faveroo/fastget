@@ -1,2 +1,7 @@
 mod engine;
-pub use engine::{download, DownloadOptions, DownloadReport};
+mod resume;
+mod scheduler;
+pub use engine::{
+    download, transfer, transfer_with_progress, DownloadOptions, DownloadReport, TransferOptions,
+    TransferReport,
+};

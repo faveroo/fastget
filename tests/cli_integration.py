@@ -109,7 +109,7 @@ def origin(payload=PAYLOAD, mode="ranges"):
 class FastgetTest(unittest.TestCase):
     def invoke(self, url, dest, workers):
         return subprocess.run(
-            [str(BINARY), url, "--output", str(dest), "--workers", str(workers)],
+            [str(BINARY), url, "--output", str(dest), "--workers", str(workers), "--no-resume"],
             capture_output=True, text=True, timeout=20,
             env={**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
         )
