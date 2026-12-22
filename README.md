@@ -50,6 +50,8 @@ The transfer uses bounded write buffers (up to 256 KiB per worker). Multipart mo
 
 ## Verification and benchmarks
 
+The [release-candidate matrix](benchmarks/rc/README.md) measures fresh resumable transfers with 1/2/4/8 workers and interruption recovery. The [private Windows pilot](docs/pilot-2026-12-22.md) verifies real-file recovery without a speed claim. These are not public release approvals.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings

@@ -96,6 +96,9 @@ def serve(data=SMALL, fault=None, *, block_after=None):
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("ETag", etag)
             self.end_headers()
+            if action == "stall":
+                # Exceed the production HTTP read timeout without sending a body.
+                release.wait(timeout=32)
             if action == "truncate":
                 payload = payload[:len(payload)//2]
             try:
@@ -143,6 +146,27 @@ class RoadmapTest(unittest.TestCase):
             self.assert_download(invoke(base + "/file", dest, "--workers", "2", "--no-resume"), dest)
             parts = [count for (_, span), count in requests.items() if span not in (None, "bytes=0-0")]
             self.assertEqual(parts, [4, 4], requests)
+
+    def test_read_timeout_retries_and_keeps_integrity(self):
+        # This is deliberately a real read timeout, not a shortened mock.
+        def fault(_, span, visit):
+            if span not in (None, "bytes=0-0") and visit == 1:
+                return "stall"
+            return None
+
+        with tempfile.TemporaryDirectory() as temp, serve(fault=fault) as (base, requests, *_):
+            dest = Path(temp) / "timeout.bin"
+            start = time.monotonic()
+            result = subprocess.run(
+                args(base + "/file", dest, "--workers", "2", "--no-resume",
+                     "--sha256", sha256(SMALL), "--json"),
+                env=ENV, capture_output=True, text=True, timeout=55,
+            )
+            self.assert_download(result, dest)
+            self.assertGreaterEqual(time.monotonic() - start, 29)
+            report = json.loads(result.stdout)
+            self.assertGreaterEqual(report["retries"], 1)
+            self.assertEqual(report["sha256"], sha256(SMALL))
 
     def test_retry_limit_for_persistent_failure(self):
         def fault(_, span, _visit):
@@ -237,6 +261,30 @@ class RoadmapTest(unittest.TestCase):
                 self.assertEqual(json.load(f), original)
             self.assert_download(invoke(base + "/large", dest, "--workers", "1", "--no-resume"),
                                  dest, config["data"])
+
+    def test_resource_change_during_live_transfer_never_publishes(self):
+        changed = False
+        def fault(_, span, _visit):
+            nonlocal changed
+            if span and not span.startswith("bytes=0-") and not changed:
+                config["etag"] = '"generation-b"'
+                config["data"] = b"y" + LARGE[1:]
+                changed = True
+
+        with tempfile.TemporaryDirectory() as temp, serve(LARGE, fault=fault) as (
+            base, _, config, _, _
+        ):
+            dest = Path(temp) / "changed-live.bin"
+            result = invoke(base + "/large", dest, "--workers", "1",
+                            "--sha256", sha256(LARGE), "--json")
+            self.assertTrue(changed, "did not reach a later data range")
+            self.assert_rejected(result, dest)
+            # The previously completed valid checkpoint must not be discarded
+            # or treated as a completed output of the new entity.
+            manifest = dest.with_name("." + dest.name + ".fastget-state") / "manifest.json"
+            state = json.loads(manifest.read_text())
+            self.assertGreaterEqual(sum(part is not None for part in state["completed"]), 1)
+            self.assertFalse(dest.exists())
 
     def test_corrupted_resume_fetches_the_damaged_range_again(self):
         with tempfile.TemporaryDirectory() as temp, serve(LARGE, block_after=True) as (
