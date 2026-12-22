@@ -170,7 +170,7 @@ fn verify_and_copy(
     if link(&meta) || !meta.is_file() {
         return Err(invalid("cache input is not a regular file"));
     }
-    let mut input = File::open(source)?;
+    let mut input = super::cache_cli::open_for_copy(source)?;
     let mut tempfile = tempfile::Builder::new()
         .prefix(".fastget-cache-")
         .tempfile_in(

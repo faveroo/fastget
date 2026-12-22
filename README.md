@@ -29,6 +29,21 @@ After building, use `cargo install --path . --locked` to put the CLI on your PAT
 - On successful transfers, the final SHA-256 and byte count are reported; a provided expected digest must match before publication. Existing outputs are not overwritten. Use `--json` for scripts.
 - Manifest jobs limit concurrent files; each file has its own worker ceiling. Cache hits are rehashed and copied safely, never treated as trusted merely because the name matches. Keep cache/output roots separate; a corrupt cache entry is not trusted or automatically overwritten.
 
+## Manage downloads and credentials
+
+```sh
+fastget status --output archive.zip
+fastget discard --output archive.zip --yes
+fastget cache list --cache-dir cache --json
+fastget cache clean --cache-dir cache --sha256 DIGEST --yes
+fastget --url-env FASTGET_URL --output archive.zip --sha256 EXPECTED_DIGEST
+fastget https://example.com/archive.zip --output archive.zip --bearer-env FASTGET_TOKEN --sha256 EXPECTED_DIGEST
+```
+
+Discard removes the saved partial data only; it does not remove a completed output. Cache clean removes the exact digest entry only. The status command reports recorded parts; bytes are revalidated during resume. TTY progress estimates transfer time and may show 100% while final verification is still running.
+
+Signed URLs and bearer tokens can come from environment variables rather than command-line arguments; never paste actual secrets into a manifest. Bearer authentication requires HTTPS, permits only same-origin redirects, and requires a trusted expected SHA-256 for persistent resume. Use `--no-resume` to opt out. See the [CLI reference](docs/cli.md) for stdin authentication and details.
+
 ## Performance architecture
 
 The transfer uses bounded write buffers (up to 256 KiB per worker). Multipart mode always computes the final SHA-256; persistent resume additionally hashes each checkpoint. The final scan uses a bounded 1 MiB buffer. No integrity check is skipped to improve timings.
@@ -43,6 +58,7 @@ cargo build --release --locked
 python3 tests/cli_integration.py target/release/fastget
 python3 tests/roadmap_integration.py target/release/fastget
 python3 tests/performance_integration.py target/release/fastget
+python3 tests/usability_integration.py target/release/fastget
 ```
 
 On Windows, use `target/release/fastget.exe` and `python`. Test tooling uses Python 3.11+. CI validates Linux and Windows and produces executable artifacts with SHA-256 files.
@@ -61,4 +77,4 @@ Raw observations: [CSV](benchmarks/v2/results/runs.csv).
 
 The [v0.5 comparative results](benchmarks/v5/results/README.md) measured all clients with final SHA-256 verification included. At 1 GiB with four workers and no shared cap, v0.5 took 1.566 s versus v0.4's 2.447 s, curl plus SHA-256's 1.795 s and aria2 plus SHA-256's 2.332 s. On a shared 256 MiB/s cap, v0.5 took 5.054 s versus v0.4's 5.342 s. The initial sequential regression was not reproduced in a seven-pair follow-up (median 1.568 s to 0.925 s), but host variability is substantial. See the [reproduction harness](benchmarks/v5/) and raw runs, including fresh resume-enabled tests. All 137 measured outputs matched size and SHA-256. See the [changelog](CHANGELOG.md) for release changes.
 
-See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md), [product roadmap](docs/roadmap.md), and [pilot criteria](docs/pilot.md).
+See the [CLI reference](docs/cli.md), [security and reliability](docs/security.md), [product roadmap](docs/roadmap.md), [pilot criteria](docs/pilot.md), [install guide](docs/install.md), and [release readiness](docs/release-readiness.md).

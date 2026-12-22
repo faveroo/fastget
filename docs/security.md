@@ -19,3 +19,9 @@ Security/correctness outrank throughput. Do not claim the engine is production-h
 Process-kill recovery is tested; sudden power loss on every filesystem is not. A server without a strong ETag and usable range support falls back to a new sequential transfer, so that transfer may need to restart after failure. A changed signed URL may also invalidate the resume identity. When a server supplies neither a trustworthy length nor an expected hash, a clean end-of-stream cannot prove that the server delivered the intended complete artifact. Use an expected digest for auditable downloads.
 
 Windows reparse points and hard-linked resume entries are rejected, but cleanup after successful publication remains best-effort. Use user-controlled directories and local filesystems; don't infer power-loss safety on network shares or all Windows filesystems from the unit and integration tests.
+
+### Credentials and local maintenance
+
+Bearer authorization is accepted only for HTTPS, never followed across origins, and deliberately not persisted. A resumed authenticated transfer additionally binds the trusted expected SHA-256 to its resource identity. Use `--url-env` for signed URLs and `--bearer-env` or piped `--bearer-stdin` for tokens; variables may remain readable by other processes running as the same account. Rotating the signed URL invalidates the saved identity rather than attempting unsafe reuse.
+
+Status reads metadata under an exclusive lock. Discard is an explicit local operation for one output; unexpected or linked state is refused. Cache maintenance is bounded, requires exact digest for removal, and does not recursively delete. These operations assume the chosen directory is not concurrently modified by an untrusted local account.

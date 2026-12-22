@@ -130,6 +130,137 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Durable progress recorded for an output, without exposing remote identifiers.
+/// Recorded parts are rehashed when a download resumes, not when inspected.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StateStatus {
+    pub total_bytes: u64,
+    pub total_parts: usize,
+    pub completed_parts: usize,
+    pub state_version: u8,
+}
+
+fn state_dir(output: &Path) -> io::Result<PathBuf> {
+    let mut name = OsString::from(".");
+    name.push(
+        output
+            .file_name()
+            .ok_or_else(|| invalid("invalid output filename"))?,
+    );
+    name.push(".fastget-state");
+    Ok(output.with_file_name(name))
+}
+
+fn take_lock(dir: &Path, create: bool) -> io::Result<File> {
+    check_dir(dir)?;
+    let path = dir.join("lock");
+    let f = if create {
+        match open_regular(&path, true, true) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open_regular(&path, true, false)?,
+            Err(e) => return Err(e),
+        }
+    } else {
+        open_regular(&path, true, false)?
+    };
+    f.try_lock().map_err(io::Error::from)?;
+    // A successful publisher can have removed the lock since this handle
+    // was opened. Never operate under an obsolete inode.
+    let current = open_regular(&path, false, false)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let a = f.metadata()?;
+        let b = current.metadata()?;
+        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            return Err(invalid("resume lock changed while acquiring it"));
+        }
+    }
+    #[cfg(windows)]
+    if windows_file_id(&f)? != windows_file_id(&current)? {
+        return Err(invalid("resume lock changed while acquiring it"));
+    }
+    Ok(f)
+}
+
+fn read_manifest(f: File) -> io::Result<Manifest> {
+    let mut bytes = Vec::new();
+    f.take(MAX_STATE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(invalid("resume manifest is too large"));
+    }
+    let m: Manifest = serde_json::from_slice(&bytes)?;
+    if m.version != 1
+        || !hash_ok(&m.identity)
+        || m.total == 0
+        || !(1..=MAX_PARTS).contains(&m.completed.len())
+        || m.completed.len() as u64 > m.total
+        || m.completed.iter().flatten().any(|s| !hash_ok(s))
+    {
+        return Err(invalid("invalid resume manifest"));
+    }
+    Ok(m)
+}
+
+/// Inspect local resume progress. The output's parent must be caller-controlled.
+pub fn inspect_state(output: &Path) -> io::Result<StateStatus> {
+    let dir = state_dir(output)?;
+    let _lock = take_lock(&dir, false)?;
+    let manifest = read_manifest(open_regular(&dir.join("manifest.json"), false, false)?)?;
+    let done = manifest.completed.iter().flatten().count();
+    match open_regular(&dir.join("data.part"), false, false) {
+        Ok(f) => {
+            let len = f.metadata()?.len();
+            if len != manifest.total && !(len == 0 && done == 0) {
+                return Err(invalid("resumed data length differs from expected length"));
+            }
+        }
+        Err(e) if done == 0 && e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    };
+    Ok(StateStatus {
+        total_bytes: manifest.total,
+        total_parts: manifest.completed.len(),
+        completed_parts: done,
+        state_version: manifest.version,
+    })
+}
+
+/// Discard only explicitly recognized local state. The output's parent
+/// must be caller-controlled, and the caller must obtain authorization.
+/// A corrupt manifest may be discarded but unexpected entries are refused.
+pub fn discard_state(output: &Path) -> io::Result<()> {
+    let dir = state_dir(output)?;
+    let _lock = take_lock(&dir, false)?;
+    let (mut manifest, mut data) = (None, None);
+    for item in fs::read_dir(&dir)? {
+        let item = item?;
+        let slot = match item.file_name().to_str() {
+            Some("lock") => continue,
+            Some("manifest.json") => &mut manifest,
+            Some("data.part") => &mut data,
+            _ => {
+                return Err(invalid(
+                    "unexpected entry in resume directory; no files removed",
+                ))
+            }
+        };
+        // Check both known paths before making any change.
+        *slot = Some((open_regular(&item.path(), false, false)?, item.path()));
+    }
+    if manifest.is_none() && data.is_none() {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    // Remove data first; if interruption leaves only the old manifest, this
+    // operation remains retryable and the downloader won't reuse missing bytes.
+    for (handle, path) in [data, manifest].into_iter().flatten() {
+        fs::remove_file(&path)?;
+        drop(handle);
+    }
+    // Retain the lock inode so concurrent start/discard cannot split the lock.
+    sync_dir(&dir)
+}
+
 impl ResumeState {
     pub(crate) fn open(
         output: &Path,
@@ -143,14 +274,7 @@ impl ResumeState {
         if output.symlink_metadata().is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let mut name = OsString::from(".");
-        name.push(
-            output
-                .file_name()
-                .ok_or_else(|| invalid("invalid output filename"))?,
-        );
-        name.push(".fastget-state");
-        let dir = output.with_file_name(name);
+        let dir = state_dir(output)?;
         let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -168,32 +292,13 @@ impl ResumeState {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-        check_dir(&dir)?;
-        let lock_path = dir.join("lock");
-        let lock = match open_regular(&lock_path, true, true) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                open_regular(&lock_path, true, false)?
-            }
-            Err(e) => return Err(e),
-        };
-        lock.try_lock().map_err(io::Error::from)?;
+        let lock = take_lock(&dir, true)?;
         let manifest_path = dir.join("manifest.json");
         let data_path = dir.join("data.part");
         let manifest = match open_regular(&manifest_path, false, false) {
             Ok(f) => {
-                let mut bytes = Vec::new();
-                f.take(MAX_STATE_BYTES + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_STATE_BYTES {
-                    return Err(invalid("resume manifest is too large"));
-                }
-                let m: Manifest = serde_json::from_slice(&bytes)?;
-                if m.version != 1
-                    || m.identity != identity
-                    || m.total != total
-                    || m.completed.len() != count
-                    || m.completed.iter().flatten().any(|s| !hash_ok(s))
-                {
+                let m = read_manifest(f)?;
+                if m.identity != identity || m.total != total || m.completed.len() != count {
                     return Err(invalid(
                         "resume state does not match the current resource; move it aside and retry",
                     ));
@@ -343,6 +448,46 @@ mod tests {
             .publish(&output)
             .unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"12345678");
+    }
+
+    #[test]
+    fn status_and_discard_validate_lock_and_leave_final_output_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("file.bin");
+        let id = "a".repeat(64);
+        let mut state = ResumeState::open(&output, &id, 2, 8).unwrap();
+        assert_eq!(
+            inspect_state(&output).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            discard_state(&output).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        state.record(0, "b".repeat(64)).unwrap();
+        drop(state);
+        assert_eq!(
+            inspect_state(&output).unwrap(),
+            StateStatus {
+                total_bytes: 8,
+                total_parts: 2,
+                completed_parts: 1,
+                state_version: 1,
+            }
+        );
+        fs::write(&output, b"final").unwrap();
+        let extra = state_dir(&output).unwrap().join("other");
+        fs::write(&extra, b"keep").unwrap();
+        assert!(discard_state(&output).is_err());
+        assert!(inspect_state(&output).is_ok());
+        fs::remove_file(extra).unwrap();
+        discard_state(&output).unwrap();
+        assert_eq!(
+            inspect_state(&output).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"final");
+        assert!(state_dir(&output).unwrap().join("lock").is_file());
     }
 
     #[cfg(windows)]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Inspect and explicitly discard interrupted local state by destination path while honoring the active transfer lock and preserving any completed output.
+- List bounded cache metadata and verification status; explicitly remove a single digest entry without recursive deletion, including a corrupt entry.
+- Read signed URLs and bearer tokens from an environment variable or bounded non-interactive token input instead of argv. Require HTTPS and same-origin redirects for bearer authentication, and an expected digest for authenticated resume.
+- Show approximate terminal ETA using fresh staged bytes; keep JSON and nonterminal output free from progress.
+- Add local TLS redirect/header tests and CLI usability/security regression tests.
+
 ## 0.5.0
 
 - Coalesce HTTP response frames into bounded 256 KiB write buffers (up to one per active worker).

@@ -129,6 +129,8 @@ fn content_range(reply: &Response) -> Result<(u64, u64, u64)> {
 
 const WRITE_BUFFER: usize = 256 * 1024;
 const HASH_BUFFER: usize = 1024 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+type Progress<'a> = &'a (dyn Fn(u64, u64) + Send + Sync);
 
 async fn write_body(
     mut reply: Response,
@@ -136,8 +138,15 @@ async fn write_body(
     expected: Option<u64>,
     limiter: &RateLimiter,
     needs_digest: bool,
+    progress: Option<Progress<'_>>,
 ) -> Result<(u64, Option<String>)> {
     identity(&reply)?;
+    let progress = progress.zip(expected);
+    if let Some((report, total)) = progress {
+        // Reset the staged count when a replacement response starts after retry.
+        report(0, total);
+    }
+    let mut last_progress = Instant::now();
     let mut count = 0u64;
     let mut digest = needs_digest.then(Sha256::new);
     // Reqwest may deliver many small frames; coalesce them into bounded disk
@@ -157,6 +166,12 @@ async fn write_body(
         writer.write_all(&chunk).await?;
         if let Some(digest) = &mut digest {
             digest.update(&chunk);
+        }
+        if let Some((report, total)) = progress {
+            if count < total && last_progress.elapsed() >= PROGRESS_INTERVAL {
+                report(count, total);
+                last_progress = Instant::now();
+            }
         }
     }
     if expected.is_some_and(|n| n != count) {
@@ -297,15 +312,50 @@ fn valid_http_url(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-fn http_client(follow_redirects: bool) -> Result<Client> {
+const MAX_BEARER_LEN: usize = 4096;
+
+/// Validate before constructing any request or exposing a header to redirects.
+fn checked_bearer(mut value: HeaderValue) -> Result<HeaderValue> {
+    let token = value
+        .as_bytes()
+        .strip_prefix(b"Bearer ")
+        .filter(|token| !token.is_empty() && token.len() <= MAX_BEARER_LEN)
+        .ok_or_else(|| error("invalid or oversized bearer token"))?;
+    let core_len = token.iter().position(|b| *b == b'=').unwrap_or(token.len());
+    if core_len == 0
+        || !token[..core_len]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(b))
+        || !token[core_len..].iter().all(|b| *b == b'=')
+    {
+        return Err(error("invalid bearer token"));
+    }
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+fn can_redirect(url: &Url, previous: &[Url], authenticated: bool) -> bool {
+    if !valid_http_url(url)
+        || previous.len() > 5
+        || previous
+            .last()
+            .is_some_and(|last| last.scheme() == "https" && url.scheme() != "https")
+    {
+        return false;
+    }
+    if authenticated {
+        return url.scheme() == "https"
+            && previous
+                .first()
+                .is_some_and(|source| source.origin() == url.origin());
+    }
+    true
+}
+
+fn http_client_builder(follow_redirects: bool, authenticated: bool) -> reqwest::ClientBuilder {
     let policy = if follow_redirects {
-        redirect::Policy::custom(|attempt| {
-            if !valid_http_url(attempt.url())
-                || attempt.previous().len() > 5
-                || attempt.previous().last().is_some_and(|prev| {
-                    prev.scheme() == "https" && attempt.url().scheme() != "https"
-                })
-            {
+        redirect::Policy::custom(move |attempt| {
+            if !can_redirect(attempt.url(), attempt.previous(), authenticated) {
                 return attempt.error("unsafe redirect or too many redirects");
             }
             attempt.follow()
@@ -313,7 +363,7 @@ fn http_client(follow_redirects: bool) -> Result<Client> {
     } else {
         redirect::Policy::none()
     };
-    Ok(Client::builder()
+    Client::builder()
         .redirect(policy)
         .referer(false)
         .connect_timeout(Duration::from_secs(10))
@@ -322,13 +372,16 @@ fn http_client(follow_redirects: bool) -> Result<Client> {
         .no_brotli()
         .no_deflate()
         .no_zstd()
-        .build()?)
 }
 
-fn get(client: &Client, url: &Url) -> reqwest::RequestBuilder {
-    client
+fn get(client: &Client, url: &Url, bearer: Option<&HeaderValue>) -> reqwest::RequestBuilder {
+    let request = client
         .get(url.clone())
-        .header(header::ACCEPT_ENCODING, "identity")
+        .header(header::ACCEPT_ENCODING, "identity");
+    match bearer {
+        Some(value) => request.header(header::AUTHORIZATION, value.clone()),
+        None => request,
+    }
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<Response> {
@@ -384,7 +437,12 @@ fn persistent_ranges(size: u64) -> Vec<(u64, u64)> {
     split(size, size.div_ceil(step) as usize)
 }
 
-fn identity_key(initial: &Url, target: &FileIdentity, ranges: &[(u64, u64)]) -> String {
+fn identity_key(
+    initial: &Url,
+    target: &FileIdentity,
+    ranges: &[(u64, u64)],
+    authenticated_sha256: Option<&str>,
+) -> String {
     let mut digest = Sha256::new();
     for field in [
         initial.as_str().as_bytes(),
@@ -399,6 +457,11 @@ fn identity_key(initial: &Url, target: &FileIdentity, ranges: &[(u64, u64)]) -> 
         digest.update(start.to_be_bytes());
         digest.update(end.to_be_bytes());
     }
+    if let Some(expected) = authenticated_sha256 {
+        // Bind the trusted artifact checksum, never the token or a token hash.
+        digest.update(b"fastget-authenticated-resume-v1");
+        digest.update(expected.to_ascii_lowercase().as_bytes());
+    }
     format!("{:x}", digest.finalize())
 }
 
@@ -409,9 +472,10 @@ async fn range_part(
     file: &mut File,
     limiter: &RateLimiter,
     needs_digest: bool,
+    bearer: Option<&HeaderValue>,
 ) -> Result<(u64, Option<String>)> {
     let reply = send(
-        get(client, &target.url)
+        get(client, &target.url, bearer)
             .header(header::RANGE, format!("bytes={start}-{end}"))
             .header(header::IF_MATCH, target.etag.clone()),
     )
@@ -427,13 +491,14 @@ async fn range_part(
         return Err(error("range Content-Length does not match"));
     }
     file.seek(SeekFrom::Start(start)).await?;
-    write_body(reply, file, Some(expected), limiter, needs_digest).await
+    write_body(reply, file, Some(expected), limiter, needs_digest, None).await
 }
 
 async fn full_body(
     reply: Response,
     stage: &Storage,
     limiter: &RateLimiter,
+    progress: Progress<'_>,
 ) -> Result<(u64, String)> {
     if reply.status() != StatusCode::OK {
         return Err(error(format!("download returned HTTP {}", reply.status())));
@@ -444,7 +509,8 @@ async fn full_body(
     let expected = length(&reply)?;
     let mut file = File::from_std(stage.open()?);
     file.set_len(0).await?;
-    let (bytes, digest) = write_body(reply, &mut file, expected, limiter, true).await?;
+    let (bytes, digest) =
+        write_body(reply, &mut file, expected, limiter, true, Some(progress)).await?;
     Ok((
         bytes,
         digest.ok_or_else(|| error("missing full response digest"))?,
@@ -455,13 +521,40 @@ pub async fn transfer(options: TransferOptions) -> Result<TransferReport> {
     transfer_with_progress(options, |_, _| {}).await
 }
 
-/// Receives validated staged bytes and total byte count. This is not a
-/// publication notification: the final SHA-256 check may still fail.
+/// Receives staged bytes and total byte count. Completed multipart ranges are
+/// validated before reporting; sequential bytes remain provisional and reset
+/// on retry. This is not a publication notification: the final SHA-256 check
+/// may still fail.
 pub async fn transfer_with_progress(
     options: TransferOptions,
     progress: impl Fn(u64, u64) + Send + Sync,
 ) -> Result<TransferReport> {
+    transfer_with_auth(options, progress, None).await
+}
+
+/// Download using an optional Authorization header of the form `Bearer <token>`.
+/// Authenticated downloads require HTTPS, disallow cross-origin redirects, and
+/// require a trusted expected SHA-256 when resume is enabled.
+pub async fn transfer_with_auth(
+    options: TransferOptions,
+    progress: impl Fn(u64, u64) + Send + Sync,
+    authorization: Option<HeaderValue>,
+) -> Result<TransferReport> {
+    transfer_inner(options, progress, authorization, |follow, auth| {
+        Ok(http_client_builder(follow, auth).build()?)
+    })
+    .await
+}
+
+async fn transfer_inner(
+    options: TransferOptions,
+    progress: impl Fn(u64, u64) + Send + Sync,
+    authorization: Option<HeaderValue>,
+    client_factory: impl Fn(bool, bool) -> Result<Client>,
+) -> Result<TransferReport> {
     let started = Instant::now();
+    let authorization = authorization.map(checked_bearer).transpose()?;
+    let bearer = authorization.as_ref();
     if !(1..=16).contains(&options.workers) {
         return Err(error("worker count must be between 1 and 16"));
     }
@@ -479,12 +572,22 @@ pub async fn transfer_with_progress(
     if !valid_http_url(&url) {
         return Err(error("use an HTTP(S) URL without credentials"));
     }
+    if bearer.is_some() && url.scheme() != "https" {
+        return Err(error("bearer authentication requires HTTPS"));
+    }
+    let authenticated_sha256 = if bearer.is_some() && options.resume {
+        Some(options.expected_sha256.as_deref().ok_or_else(|| {
+            error("authenticated resume requires an expected SHA-256; use --sha256 or --no-resume")
+        })?)
+    } else {
+        None
+    };
     match options.output.symlink_metadata() {
         Ok(_) => return Err(error("output path already exists")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
         Err(err) => return Err(err.into()),
     }
-    let client = http_client(true)?;
+    let client = client_factory(true, bearer.is_some())?;
     let limiter = RateLimiter::new(options.rate_limit);
     let retries = AtomicU64::new(0);
     let mut reused_bytes = 0;
@@ -493,7 +596,7 @@ pub async fn transfer_with_progress(
 
     if options.workers > 1 || options.resume {
         let probe = retry(&retries, || {
-            send(get(&client, &url).header(header::RANGE, "bytes=0-0"))
+            send(get(&client, &url, bearer).header(header::RANGE, "bytes=0-0"))
         })
         .await?;
         match probe.status() {
@@ -526,7 +629,7 @@ pub async fn transfer_with_progress(
         let mut stage = if options.resume {
             Storage::Resume(ResumeState::open(
                 &options.output,
-                &identity_key(&url, &target, &ranges),
+                &identity_key(&url, &target, &ranges, authenticated_sha256),
                 ranges.len(),
                 target.size,
             )?)
@@ -537,7 +640,6 @@ pub async fn transfer_with_progress(
         };
         let mut pending = Vec::new();
         let mut verified = 0;
-        progress(0, target.size);
         for (ix, &(first, last)) in ranges.iter().enumerate() {
             if let Storage::Resume(state) = &mut stage {
                 if let Some(saved) = state.completed()[ix].as_deref() {
@@ -546,7 +648,6 @@ pub async fn transfer_with_progress(
                         Ok(actual) if actual == saved => {
                             reused_bytes += len;
                             verified += len;
-                            progress(verified, target.size);
                             continue;
                         }
                         Ok(_) => (),
@@ -558,7 +659,9 @@ pub async fn transfer_with_progress(
             }
             pending.push(ix);
         }
-        let direct = http_client(false)?;
+        // The first checkpoint is the verified resumed baseline for ETA.
+        progress(verified, target.size);
+        let direct = client_factory(false, bearer.is_some())?;
         let adaptive = &mut Adaptive::new(
             options.workers,
             options.adaptive && options.rate_limit.is_none(),
@@ -589,7 +692,16 @@ pub async fn transfer_with_progress(
                 let span = ranges[ix];
                 let (count, digest) = retry(retries, || async {
                     let mut handle = file.lock().await;
-                    range_part(direct, target, span, &mut handle, limiter, needs_digest).await
+                    range_part(
+                        direct,
+                        target,
+                        span,
+                        &mut handle,
+                        limiter,
+                        needs_digest,
+                        bearer,
+                    )
+                    .await
                 })
                 .await?;
                 Ok::<_, Error>((ix, count, digest))
@@ -624,9 +736,9 @@ pub async fn transfer_with_progress(
             let initial = fallback.lock().await.take();
             let reply = match initial {
                 Some(reply) => reply,
-                None => send(get(&client, &url)).await?,
+                None => send(get(&client, &url, bearer)).await?,
             };
-            full_body(reply, &stage, &limiter).await
+            full_body(reply, &stage, &limiter, &progress).await
         })
         .await?;
         progress(bytes, bytes);
@@ -653,7 +765,81 @@ pub async fn transfer_with_progress(
 
 #[cfg(test)]
 mod tests {
-    use super::split;
+    use super::*;
+
+    #[test]
+    fn bearer_is_bounded_sensitive_and_only_sent_when_selected() {
+        let valid = checked_bearer(HeaderValue::from_static("Bearer A_9~+/==")).unwrap();
+        assert!(valid.is_sensitive());
+        let client = http_client_builder(true, true).build().unwrap();
+        let url = Url::parse("https://example.com/resource").unwrap();
+        let request = get(&client, &url, Some(&valid)).build().unwrap();
+        assert!(request.headers()[header::AUTHORIZATION].is_sensitive());
+        assert_eq!(request.headers()[header::AUTHORIZATION], valid);
+        assert!(!get(&client, &url, None)
+            .build()
+            .unwrap()
+            .headers()
+            .contains_key(header::AUTHORIZATION));
+        for invalid in [
+            "Bearer ",
+            "Bearer token extra",
+            "Bearer b=x",
+            "Bearer ===",
+            "Basic YQ==",
+        ] {
+            assert!(checked_bearer(HeaderValue::from_str(invalid).unwrap()).is_err());
+        }
+        let long = format!("Bearer {}", "x".repeat(MAX_BEARER_LEN + 1));
+        assert!(checked_bearer(HeaderValue::from_str(&long).unwrap()).is_err());
+    }
+
+    #[test]
+    fn bearer_redirects_are_same_https_origin_only() {
+        let last = [Url::parse("https://example.com/start").unwrap()];
+        let check = |next: &str, auth| can_redirect(&Url::parse(next).unwrap(), &last, auth);
+        assert!(check("https://example.com:443/next", true));
+        for invalid in [
+            "https://www.example.com/next",
+            "https://example.com:444/next",
+            "http://example.com/next",
+            "https://someone@example.com/next",
+        ] {
+            assert!(!check(invalid, true));
+        }
+        assert!(check("https://cdn.example.net/next", false));
+        assert!(!check("http://cdn.example.net/next", false));
+    }
+
+    #[test]
+    fn authenticated_identity_binds_checksum_not_header_or_case() {
+        let url = Url::parse("https://example.com/artifact?signature=test").unwrap();
+        let target = FileIdentity {
+            url: url.clone(),
+            size: 2,
+            etag: HeaderValue::from_static(r#""sample""#),
+        };
+        let ranges = [(0, 1)];
+        let one = "ab".repeat(32);
+        let two = "cd".repeat(32);
+        assert_ne!(
+            identity_key(&url, &target, &ranges, None),
+            identity_key(&url, &target, &ranges, Some(&one))
+        );
+        assert_ne!(
+            identity_key(&url, &target, &ranges, Some(&one)),
+            identity_key(&url, &target, &ranges, Some(&two))
+        );
+        assert_eq!(
+            identity_key(&url, &target, &ranges, Some(&one)),
+            identity_key(&url, &target, &ranges, Some(&one.to_ascii_uppercase()))
+        );
+        let replacement = Url::parse("https://example.com/artifact?signature=changed").unwrap();
+        assert_ne!(
+            identity_key(&url, &target, &ranges, Some(&one)),
+            identity_key(&replacement, &target, &ranges, Some(&one))
+        );
+    }
     #[test]
     fn inclusive_ranges_are_balanced() {
         assert_eq!(split(10, 3), [(0, 3), (4, 6), (7, 9)]);
@@ -663,3 +849,7 @@ mod tests {
         assert_eq!(ranges.last().unwrap().1, u64::MAX - 1);
     }
 }
+
+#[cfg(test)]
+#[path = "auth_tls_test.rs"]
+mod auth_tls_test;
