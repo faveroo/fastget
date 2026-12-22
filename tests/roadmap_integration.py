@@ -262,6 +262,30 @@ class RoadmapTest(unittest.TestCase):
             self.assert_download(invoke(base + "/large", dest, "--workers", "1", "--no-resume"),
                                  dest, config["data"])
 
+    def test_resource_change_during_live_transfer_never_publishes(self):
+        changed = False
+        def fault(_, span, _visit):
+            nonlocal changed
+            if span and not span.startswith("bytes=0-") and not changed:
+                config["etag"] = '"generation-b"'
+                config["data"] = b"y" + LARGE[1:]
+                changed = True
+
+        with tempfile.TemporaryDirectory() as temp, serve(LARGE, fault=fault) as (
+            base, _, config, _, _
+        ):
+            dest = Path(temp) / "changed-live.bin"
+            result = invoke(base + "/large", dest, "--workers", "1",
+                            "--sha256", sha256(LARGE), "--json")
+            self.assertTrue(changed, "did not reach a later data range")
+            self.assert_rejected(result, dest)
+            # The previously completed valid checkpoint must not be discarded
+            # or treated as a completed output of the new entity.
+            manifest = dest.with_name("." + dest.name + ".fastget-state") / "manifest.json"
+            state = json.loads(manifest.read_text())
+            self.assertGreaterEqual(sum(part is not None for part in state["completed"]), 1)
+            self.assertFalse(dest.exists())
+
     def test_corrupted_resume_fetches_the_damaged_range_again(self):
         with tempfile.TemporaryDirectory() as temp, serve(LARGE, block_after=True) as (
             base, requests, _, blocked, release

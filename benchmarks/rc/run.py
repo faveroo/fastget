@@ -120,6 +120,11 @@ def main():
             or not set(a.shared_sizes) <= set(a.sizes)
             or any(len(x) != len(set(x)) for x in (a.sizes, a.shared_sizes, a.workers))):
         p.error("invalid or unbounded matrix; Linux required")
+    # A valid individual value must not permit an unbounded combinatorial matrix.
+    trial_count = (len(a.sizes) + len(a.shared_sizes)) * (1 + len(a.workers)) * a.reps
+    requested_mib = (sum(a.sizes) + sum(a.shared_sizes)) * (1 + len(a.workers)) * a.reps
+    if trial_count > 100 or requested_mib + 2 * a.resume_mib > 24 * 1024:
+        p.error("matrix exceeds the 100-trial / 24 GiB synthetic transfer budget")
     binary = str(a.binary.resolve(strict=True))
     curl = shutil.which("curl")
     if not curl:
