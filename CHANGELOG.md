@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Recover from a process interruption during checkpoint updates by recognizing one exclusive, validated pending manifest file under the resume lock. Preserve the last committed manifest, reject links and unknown entries during discard, and document manual recovery for older ambiguous temporary files.
+- Document the JSON and exit-code scripting contract and test both success and failure cases.
+
 ## 0.6.0
 
 - Inspect and explicitly discard interrupted local state by destination path while honoring the active transfer lock and preserving any completed output.

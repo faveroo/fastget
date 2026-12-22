@@ -9,6 +9,8 @@ use std::{
 
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PARTS: usize = 50_000;
+// Reserved staging entry. Never trust or commit its contents after a crash.
+const PENDING_MANIFEST: &str = "manifest.pending";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,13 +234,14 @@ pub fn inspect_state(output: &Path) -> io::Result<StateStatus> {
 pub fn discard_state(output: &Path) -> io::Result<()> {
     let dir = state_dir(output)?;
     let _lock = take_lock(&dir, false)?;
-    let (mut manifest, mut data) = (None, None);
+    let (mut manifest, mut data, mut pending) = (None, None, None);
     for item in fs::read_dir(&dir)? {
         let item = item?;
         let slot = match item.file_name().to_str() {
             Some("lock") => continue,
             Some("manifest.json") => &mut manifest,
             Some("data.part") => &mut data,
+            Some(PENDING_MANIFEST) => &mut pending,
             _ => {
                 return Err(invalid(
                     "unexpected entry in resume directory; no files removed",
@@ -248,12 +251,12 @@ pub fn discard_state(output: &Path) -> io::Result<()> {
         // Check both known paths before making any change.
         *slot = Some((open_regular(&item.path(), false, false)?, item.path()));
     }
-    if manifest.is_none() && data.is_none() {
+    if manifest.is_none() && data.is_none() && pending.is_none() {
         return Err(io::Error::from(io::ErrorKind::NotFound));
     }
     // Remove data first; if interruption leaves only the old manifest, this
     // operation remains retryable and the downloader won't reuse missing bytes.
-    for (handle, path) in [data, manifest].into_iter().flatten() {
+    for (handle, path) in [pending, data, manifest].into_iter().flatten() {
         fs::remove_file(&path)?;
         drop(handle);
     }
@@ -293,6 +296,25 @@ impl ResumeState {
             Err(e) => return Err(e),
         }
         let lock = take_lock(&dir, true)?;
+        // The lock excludes another publisher. Only the exact reserved staging
+        // file may be unlinked; prior versions' random tmp names are unknown.
+        let pending_path = dir.join(PENDING_MANIFEST);
+        match open_regular(&pending_path, false, false) {
+            Ok(handle) => {
+                drop(handle);
+                fs::remove_file(&pending_path)?;
+                sync_dir(&dir)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Do not confuse a dangling link with a genuinely absent entry.
+                match fs::symlink_metadata(&pending_path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                    Ok(_) => return Err(invalid("invalid pending manifest entry")),
+                }
+            }
+            Err(e) => return Err(e),
+        }
         let manifest_path = dir.join("manifest.json");
         let data_path = dir.join("data.part");
         let manifest = match open_regular(&manifest_path, false, false) {
@@ -344,11 +366,15 @@ impl ResumeState {
     }
 
     fn save(dir: &Path, manifest: &Manifest) -> io::Result<()> {
-        let mut f = tempfile::NamedTempFile::new_in(dir)?;
+        let pending = dir.join(PENDING_MANIFEST);
+        // An exclusive creation prevents overwriting any ambiguous existing file.
+        // The lock stays held across write, file sync, rename and directory sync.
+        let mut f = open_regular(&pending, true, true)?;
         serde_json::to_writer(&mut f, manifest)?;
         f.flush()?;
-        f.as_file().sync_all()?;
-        f.persist(dir.join("manifest.json")).map_err(|e| e.error)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(pending, dir.join("manifest.json"))?;
         sync_dir(dir)
     }
 
@@ -488,6 +514,86 @@ mod tests {
         );
         assert_eq!(fs::read(&output).unwrap(), b"final");
         assert!(state_dir(&output).unwrap().join("lock").is_file());
+    }
+
+    #[test]
+    fn reserved_checkpoint_orphan_is_discarded_without_trusting_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("file.bin");
+        let id = "a".repeat(64);
+        let dir = state_dir(&output).unwrap();
+        let mut state = ResumeState::open(&output, &id, 2, 8).unwrap();
+        state.record(0, "b".repeat(64)).unwrap();
+        drop(state);
+
+        let pending = dir.join(PENDING_MANIFEST);
+        open_regular(&pending, true, true)
+            .unwrap()
+            .write_all(b"interrupted JSON")
+            .unwrap();
+        let state = ResumeState::open(&output, &id, 2, 8).unwrap();
+        assert_eq!(state.completed(), &[Some("b".repeat(64)), None]);
+        assert!(!pending.exists());
+        drop(state);
+
+        open_regular(&pending, true, true).unwrap();
+        let unknown = dir.join(".tmpLegacyUnknown");
+        fs::write(&unknown, b"keep").unwrap();
+        assert!(discard_state(&output).is_err());
+        assert!(pending.exists());
+        assert!(dir.join("manifest.json").exists());
+        assert!(dir.join("data.part").exists());
+        assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+        fs::remove_file(unknown).unwrap();
+        discard_state(&output).unwrap();
+        assert!(!pending.exists());
+        assert!(!dir.join("manifest.json").exists());
+        assert!(!dir.join("data.part").exists());
+
+        // Simulate interruption before the initial manifest was committed.
+        open_regular(&pending, true, true).unwrap();
+        discard_state(&output).unwrap();
+        assert!(!pending.exists());
+        ResumeState::open(&output, &id, 2, 8).unwrap();
+    }
+
+    #[test]
+    fn reserved_checkpoint_hard_link_is_never_removed_or_reused() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("file.bin");
+        let dir = state_dir(&output).unwrap();
+        let id = "a".repeat(64);
+        drop(ResumeState::open(&output, &id, 1, 8).unwrap());
+        let outside = temp.path().join("outside");
+        open_regular(&outside, true, true)
+            .unwrap()
+            .write_all(b"keep")
+            .unwrap();
+        let pending = dir.join(PENDING_MANIFEST);
+        fs::hard_link(&outside, &pending).unwrap();
+        assert!(ResumeState::open(&output, &id, 1, 8).is_err());
+        assert!(discard_state(&output).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        assert_eq!(fs::read(&pending).unwrap(), b"keep");
+        assert!(dir.join("manifest.json").exists());
+        assert!(dir.join("data.part").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reserved_checkpoint_symlink_is_refused_even_if_dangling() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("file.bin");
+        let dir = state_dir(&output).unwrap();
+        let id = "a".repeat(64);
+        drop(ResumeState::open(&output, &id, 1, 8).unwrap());
+        let outside = temp.path().join("absent");
+        let pending = dir.join(PENDING_MANIFEST);
+        std::os::unix::fs::symlink(&outside, &pending).unwrap();
+        assert!(ResumeState::open(&output, &id, 1, 8).is_err());
+        assert!(discard_state(&output).is_err());
+        assert!(fs::symlink_metadata(pending).unwrap().file_type().is_symlink());
+        assert!(!outside.exists());
     }
 
     #[cfg(windows)]
