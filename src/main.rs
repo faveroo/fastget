@@ -606,7 +606,10 @@ mod tests {
             ("https://host.example/%E2%82%AC.txt", "€.txt"),
             ("https://host.example/a+b%25.txt", "a+b%.txt"),
             ("https://host.example/%252F.zip", "%2F.zip"),
-            ("https://host.example/file.bin?next=/another.bin", "file.bin"),
+            (
+                "https://host.example/file.bin?next=/another.bin",
+                "file.bin",
+            ),
         ] {
             assert_eq!(infer_output(url).unwrap(), PathBuf::from(expected));
         }
