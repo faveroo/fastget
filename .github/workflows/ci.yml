@@ -47,6 +47,25 @@ jobs:
           path: packages/
           retention-days: 7
           if-no-files-found: error
+      - name: Install benchmark-only Linux comparators (PR only)
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        timeout-minutes: 4
+        run: |
+          if ! command -v aria2c >/dev/null || ! test -x /usr/bin/time; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends aria2 time
+          fi
+      - name: Integrity-checked three-client loopback comparison (PR only)
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        timeout-minutes: 6
+        run: python3 benchmarks/compare/run.py --binary ${{ matrix.executable }} --output-dir compare-results
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        with:
+          name: fastget-three-client-comparison
+          path: compare-results/
+          retention-days: 7
+          if-no-files-found: error
       - name: Candidate loopback benchmark (PR only)
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         timeout-minutes: 8
