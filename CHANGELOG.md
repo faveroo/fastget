@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1-rc.2 (public beta packaging)
+
+- Publish under MIT, preserve reviewed locked Cargo dependency notices in both portable archives and verify their checksums alongside the executable.
+- Document private security reporting and distinguish beta releases from stable v1.0. No downloader engine/version changes in this packaging revision.
+
 ## 0.6.1
 
 - Recover from a process interruption during checkpoint updates by recognizing one exclusive, validated pending manifest file under the resume lock. Preserve the last committed manifest, reject links and unknown entries during discard, and document manual recovery for older ambiguous temporary files.
