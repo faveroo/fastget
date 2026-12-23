@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a portable private CI artifact and smoke-test the extracted executable."""
+"""Build a portable beta package and smoke-test the extracted executable."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,8 @@ import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
+
+from third_party_notices import collect
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,11 +60,11 @@ def main():
         shutil.copyfile(args.binary, executable)
         executable.chmod(0o755)
         for source, dest in (("README.md", "README.md"), ("CHANGELOG.md", "CHANGELOG.md"),
-                             ("docs/install.md", "INSTALL.md"), ("docs/security.md", "SECURITY.md")):
+                             ("docs/install.md", "INSTALL.md"), ("SECURITY.md", "SECURITY.md"),
+                             ("docs/security.md", "SECURITY-PRACTICES.md"), ("LICENSE", "LICENSE")):
             shutil.copyfile(ROOT / source, stage / dest)
-        # Carry the project's license when one is actually adopted.
-        if (ROOT / "LICENSE").is_file():
-            shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
+        target = "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
+        (stage / "THIRD_PARTY_NOTICES.txt").write_text(collect(ROOT, target), encoding="utf-8", newline="\n")
         (stage / "BUILD.json").write_text(
             json.dumps({"name": name, "version": version, "target": args.target,
                         "commit": args.commit}, indent=2) + "\n", encoding="utf-8")

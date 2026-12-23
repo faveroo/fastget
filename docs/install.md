@@ -1,6 +1,6 @@
-# Install a tested private build
+# Install a tested beta build
 
-Start at [GitHub Releases](https://github.com/faveroo/fastget/releases) and download the Windows x64 ZIP or Linux x64 tar.gz plus its adjacent `.sha256` file. The repository is private; sign in with authorized access. Preview releases are candidates, not stable 1.0 releases. If no release is available, choose a successful [GitHub Actions run](https://github.com/faveroo/fastget/actions), download `fastget-portable-windows-x64` or `fastget-portable-linux-x64`, and unpack the GitHub Actions outer ZIP into a fresh directory you control; inside are the versioned package and adjacent `.sha256`. CI verifies each inner file hash, executable version/help, and local HTTP integration tests before uploading.
+Start at [GitHub Releases](https://github.com/faveroo/fastget/releases) and download the Windows x64 ZIP or Linux x64 tar.gz plus its adjacent `.sha256` file. Preview releases are candidates, not stable 1.0 releases. Use only the versioned assets from a release whose source commit and checksums you can verify. CI verifies each inner file hash, executable version/help, and local HTTP integration tests before uploading.
 
 ## Windows (PowerShell)
 
@@ -72,4 +72,4 @@ On Windows use `python scripts/package.py --binary target/release/fastget.exe --
 
 Alternatively, install from a trusted checked-out revision using `cargo install --path . --locked`.
 
-Private CI artifacts expire after seven days. An explicitly authorized private prerelease may provide versioned packages for testing. Public or stable releases require the remaining pilot acceptance criteria and confirmation of the project name, licensing and intended visibility.
+CI artifacts expire after seven days. Versioned releases are the durable distribution channel. The public beta is intentionally not v1.0: see the remaining [release readiness criteria](release-readiness.md).
