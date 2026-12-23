@@ -63,6 +63,9 @@ def main():
                              ("docs/install.md", "INSTALL.md"), ("SECURITY.md", "SECURITY.md"),
                              ("docs/security.md", "SECURITY-PRACTICES.md"), ("LICENSE", "LICENSE")):
             shutil.copyfile(ROOT / source, stage / dest)
+        if windows:
+            for script in ("install.ps1", "uninstall.ps1"):
+                shutil.copyfile(ROOT / "scripts" / script, stage / script)
         target = "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
         (stage / "THIRD_PARTY_NOTICES.txt").write_text(collect(ROOT, target), encoding="utf-8", newline="\n")
         (stage / "BUILD.json").write_text(

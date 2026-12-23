@@ -23,7 +23,34 @@ foreach ($line in Get-Content .\SHA256SUMS) {
 .\fastget.exe --help
 ```
 
-No administrative install is required. To invoke it from any directory, add your own executable directory to your user PATH.
+No administrative install is required. Starting with 0.6.1-rc.3, the verified Windows ZIP also includes optional offline installation scripts. Older ZIPs remain portable.
+
+### Install for your Windows user
+
+After verifying the outer ZIP, all its inner files (including the scripts), and the intended source commit using the procedure above, run:
+
+```powershell
+.\install.ps1
+fastget --version
+```
+
+The script copies only the verified package to `%LOCALAPPDATA%\Programs\Fastget`, adds that folder once to your **user** PATH and updates the current PowerShell session. It preserves the existing PATH entries and raw registry value type, does not touch machine PATH, and requires no administrator access. You can also invoke `fastget --help` from newly opened terminals; if an already-running terminal application has inherited an old environment, restart it. If an existing `fastget` executable or shell command has precedence, the installer warns rather than replacing it; use the installed full path or review your command resolution.
+
+The installer runs offline, does not alter PowerShell execution policy, and is not an Authenticode-signed MSI. If your policy does not allow the scripts, use the portable executable or an installation method approved by your organization. Integrity hashes alone do not authenticate a publisher; only run scripts obtained from a trusted release after checking its outer archive and member hashes.
+
+To update, verify and extract the newer release to a new folder and run its `install.ps1` again. Reinstallation does not append duplicate PATH entries or overwrite an unrecognized directory. Close running Fastget processes first. The installer validates the previous package and refuses unexpected files; keep downloads outside the installation directory. If a file has been changed or added there, move it aside and restore the original verified package before updating or uninstalling.
+
+From a directory outside the installed folder, run the installed uninstaller:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Fastget\uninstall.ps1"
+```
+
+It removes the verified installation and the exact PATH entry it added, but does not remove an equivalent user PATH entry that existed before installation. Uninstall does not remove downloaded files, resume state, cache, or other user data. If the install directory contains unrecognized files, it refuses to remove it; move those files somewhere safe and retry.
+
+### Portable mode
+
+The executable can still be used directly from the verified extraction directory without running any installer, including older releases.
 
 ## Linux x64
 
