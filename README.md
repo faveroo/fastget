@@ -26,20 +26,22 @@ Prefer portable mode? Skip installation and use `.\fastget.exe` from the verifie
 
 ## Quick start
 
-Open a terminal in the directory where you want to save the file. The simplest command is:
+Open a terminal in the directory where you want to save the file. From **v0.6.1-rc.4**, the simplest command is:
 
 ```text
-fastget URL --output filename
+fastget URL
 ```
 
-Replace `URL` and `filename` with your desired download. Fastget uses four workers by default, resumes eligible interrupted downloads automatically, and calculates the completed file's SHA-256. For integrity verification, supply a trusted expected digest.
+Fastget uses the original URL's safe filename in the current directory, so `fastget https://example.com/files/archive.zip` saves `archive.zip`. Add `--output custom.zip` to choose your own name or path (required on RC3 and earlier). For URLs without a safe filename, Fastget asks for an explicit destination. Query strings, redirects and server-supplied filenames never choose your local filename. See [destination rules](docs/cli.md#choosing-a-destination).
+
+Fastget uses four workers by default, resumes eligible interrupted downloads automatically, and calculates the completed file's SHA-256. For integrity verification, supply a trusted expected digest.
 
 For a concrete Windows PowerShell example, download the public Node.js archive with its [publisher's SHA-256](https://nodejs.org/dist/v24.11.1/SHASUMS256.txt) (this does not install Node.js):
 
 ```powershell
 $url = "https://nodejs.org/dist/v24.11.1/node-v24.11.1-win-x64.zip"
 $sha = "5355ae6d7c49eddcfde7d34ac3486820600a831bf81dc3bdca5c8db6a9bb0e76"
-fastget $url --output node.zip --workers 4 --sha256 $sha
+fastget $url --sha256 $sha
 ```
 
 ### Resume after interruption
@@ -47,19 +49,19 @@ fastget $url --output node.zip --workers 4 --sha256 $sha
 Interrupt a running transfer with Ctrl+C. From the same directory, inspect its saved state and rerun the same command (optionally add JSON output). If you opened a new PowerShell session, set `$url` and `$sha` again first:
 
 ```powershell
-fastget status --output node.zip
-fastget $url --output node.zip --workers 4 --sha256 $sha --json
+fastget status --output node-v24.11.1-win-x64.zip
+fastget $url --sha256 $sha --json
 ```
 
 The server must support ranges and a strong validator for multipart resume. Fastget revalidates stored chunks. The JSON field `reused_bytes` tells you how many bytes were recovered; `sha256` is the completed file's digest. If a download already finished, Fastget refuses to overwrite it. A changed resource may need a fresh output path.
 
-To practice with the example, use a fresh output name and add `--max-rate 1048576` to both download commands (1 MiB/s), giving yourself time to interrupt the transfer.
+To practice with the example, add `--output node-resume.zip --max-rate 1048576` to both download commands (1 MiB/s) and use `node-resume.zip` for status. This gives you time to interrupt the transfer.
 
 ### Common options
 
 | Option | Purpose |
 | --- | --- |
-| `--output PATH` | File to save; existing completed files are not overwritten. |
+| `--output PATH` | Optional custom destination; existing completed files are not overwritten. |
 | `--workers N` | Parallel workers, 1–16 (default 4). |
 | `--sha256 HEX` | Compare the completed file with a trusted digest. |
 | `--max-rate BPS` | Limit the combined download rate in bytes per second. |

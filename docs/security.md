@@ -33,3 +33,7 @@ A checkpoint is written to the exact reserved `manifest.pending` name while hold
 ### Optional Windows installation
 
 The Windows ZIP can be used portably. Its optional scripts require a trusted, verified release and internally revalidate every package member before installing into the current user's local Programs directory. They do not use elevation, make network requests, or change machine PATH or PowerShell execution policy. The scripts preserve opaque user PATH entries and registry type, refuse existing directories with unexpected contents or links, and never recursively delete an installation. The package and its parent directories must be controlled by the invoking user; concurrent modifications by other processes of that same account are outside the trust model. Review any warning about an existing command with the same name. A successful checksum check alone is not an authenticity signature.
+
+### Inferred single-file destinations
+
+When `--output` is omitted, the original URL supplies only a portable filename in the current working directory. The CLI rejects unsafe or ambiguous filenames before any request, including decoded separators, traversal, control characters, Windows device names and reserved filename characters. Neither redirects nor response headers select the destination. Existing no-clobber and resume checks still apply. Use a private working directory and an explicit destination for opaque or sensitive URL paths; query strings and fragments are never included in the inferred name.

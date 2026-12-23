@@ -24,10 +24,10 @@ ENV = {**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 CHECKSUM = hashlib.sha256(SMALL).hexdigest()
 
 
-def invoke(*args, env=None, stdin=None):
+def invoke(*args, env=None, stdin=None, cwd=None):
     return subprocess.run(
         [str(BINARY), *map(str, args)], env={**ENV, **(env or {})},
-        input=stdin, capture_output=True, text=True, timeout=20,
+        input=stdin, cwd=cwd, capture_output=True, text=True, timeout=20,
     )
 
 
@@ -66,6 +66,111 @@ class UsabilityTest(unittest.TestCase):
         error = json.loads(result.stdout)["error"]
         self.assertIsInstance(error, str)
         return error
+
+    def test_optional_output_infers_basename_in_current_directory_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as temp, serve() as (base, requests, *_):
+            root = Path(temp)
+            for path, name in (
+                ("/nested/archive.zip", "archive.zip"),
+                ("/nested/a%20b%2B.txt?opaque=/other.bin#fragment", "a b+.txt"),
+                ("/nested/%E2%82%AC.txt", "\N{EURO SIGN}.txt"),
+            ):
+                with self.subTest(path=path):
+                    result = self.ok(invoke(base + path, "--no-resume", "--json", cwd=root))
+                    self.assertEqual(result["sha256"], CHECKSUM)
+                    self.assertEqual((root / name).read_bytes(), SMALL)
+            self.assertEqual({p.name for p in root.iterdir()}, {"archive.zip", "a b+.txt", "\N{EURO SIGN}.txt"})
+            before = requests.copy()
+            result = invoke(base + "/nested/archive.zip", "--no-resume", "--json", cwd=root)
+            self.assertIn("already exists", self.invalid(result))
+            self.assertEqual(requests, before)
+            self.assertEqual((root / "archive.zip").read_bytes(), SMALL)
+            result = invoke(base + "/display.bin", "--no-resume", cwd=root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Saved as: display.bin", result.stdout)
+
+    def test_optional_output_refuses_ambiguous_paths_but_explicit_output_still_works(self):
+        secret = "fake-signed-query-for-filename-check"
+        with tempfile.TemporaryDirectory() as temp, serve() as (base, requests, *_):
+            root = Path(temp)
+            for path in ("/", "/directory/", "/nested/..", "/a/%2e%2e/file.bin",
+                         "/a%2Fb.zip", "/a%5Cb.zip", "/NUL.txt", "/file%00.bin", "/file."):
+                with self.subTest(path=path):
+                    result = invoke("--url-env", "TEST_URL_FASTGET", "--no-resume", "--json",
+                                    env={"TEST_URL_FASTGET": base + path + "?sig=" + secret},
+                                    cwd=root)
+                    self.assertIn("pass --output PATH", self.invalid(result, secret))
+                    self.assertFalse(list(root.iterdir()))
+                    self.assertFalse(requests)
+            result = self.ok(invoke(base + "/?sig=" + secret, "--output", "chosen.bin",
+                                    "--no-resume", "--json", cwd=root))
+            self.assertEqual(result["sha256"], CHECKSUM)
+            self.assertEqual((root / "chosen.bin").read_bytes(), SMALL)
+
+    def test_inferred_name_ignores_redirect_and_content_disposition(self):
+        def fault(path, *_):
+            if path == "/original.bin":
+                return "redirect", "/redirected.bin"
+            return None
+
+        with tempfile.TemporaryDirectory() as temp, serve(
+            fault=fault, content_disposition='attachment; filename="../wrong.bin"'
+        ) as (base, requests, *_):
+            root = Path(temp)
+            report = self.ok(invoke(base + "/original.bin", "--no-resume", "--json", cwd=root))
+            self.assertEqual(report["sha256"], CHECKSUM)
+            self.assertTrue(any(path == "/redirected.bin" for path, _ in requests))
+            self.assertEqual(list(root.iterdir()), [root / "original.bin"])
+            self.assertEqual((root / "original.bin").read_bytes(), SMALL)
+
+    def test_optional_output_supports_url_env_without_exposing_signed_query(self):
+        secret = "fake-signed-query-for-inference"
+        with tempfile.TemporaryDirectory() as temp, serve() as (base, requests, *_):
+            root = Path(temp)
+            result = invoke("--url-env", "TEST_URL_FASTGET", "--no-resume", "--json",
+                            env={"TEST_URL_FASTGET": base + "/signed.bin?sig=" + secret}, cwd=root)
+            self.assertEqual(self.ok(result)["sha256"], CHECKSUM)
+            self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertTrue(any(path == "/signed.bin?sig=" + secret for path, _ in requests))
+            self.assertEqual((root / "signed.bin").read_bytes(), SMALL)
+            # Human output also avoids publishing the URL-derived filename
+            # for opaque/sensitive paths supplied by an environment variable.
+            result = invoke("--url-env", "TEST_URL_FASTGET", "--no-resume",
+                            env={"TEST_URL_FASTGET": base + "/opaque-path-token"}, cwd=root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("opaque-path-token", result.stdout + result.stderr)
+            self.assertEqual((root / "opaque-path-token").read_bytes(), SMALL)
+
+    def test_resume_reuses_completed_ranges_with_inferred_output(self):
+        with tempfile.TemporaryDirectory() as temp, serve(LARGE, block_after=True) as (
+            base, requests, _, blocked, release,
+        ):
+            root = Path(temp)
+            dest = root / "resume.bin"
+            url = base + "/resume.bin"
+            child = subprocess.Popen(
+                [str(BINARY), url, "--workers", "1"], cwd=root, env=ENV,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                self.assertTrue(blocked.wait(12), "second chunk did not start")
+                self.assertIsNone(child.poll())
+                self.assertFalse(dest.exists())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate(timeout=10)
+            status = self.ok(invoke("status", "-o", "resume.bin", "--json", cwd=root))
+            self.assertEqual(status["completed_parts"], 1)
+            completed = [span for path, span in requests if path == "/resume.bin" and
+                         span and span.startswith("bytes=0-") and span != "bytes=0-0"]
+            self.assertEqual(len(completed), 1, requests)
+            before = requests["/resume.bin", completed[0]]
+            release.set()
+            report = self.ok(invoke(url, "--workers", 1, "--json", cwd=root))
+            self.assertEqual(report["reused_bytes"], int(completed[0].rsplit("-", 1)[1]) + 1)
+            self.assertEqual(requests["/resume.bin", completed[0]], before)
+            self.assertEqual(dest.read_bytes(), LARGE)
 
     def test_missing_status_and_discard_must_not_touch_final_output(self):
         with tempfile.TemporaryDirectory() as temp:

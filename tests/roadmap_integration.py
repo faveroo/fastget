@@ -28,7 +28,7 @@ def sha256(data):
 
 
 @contextmanager
-def serve(data=SMALL, fault=None, *, block_after=None):
+def serve(data=SMALL, fault=None, *, block_after=None, content_disposition=None):
     """Fault callback receives path, Range, and request count for that pair."""
     counters = Counter()
     lock = threading.Lock()
@@ -95,6 +95,8 @@ def serve(data=SMALL, fault=None, *, block_after=None):
                 self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("ETag", etag)
+            if content_disposition is not None:
+                self.send_header("Content-Disposition", content_disposition)
             self.end_headers()
             if action == "stall":
                 # Exceed the production HTTP read timeout without sending a body.

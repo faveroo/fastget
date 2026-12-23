@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1-rc.4 (optional download destination)
+
+- Infer a safe filename in the current directory from the original HTTP(S) URL when `--output` is omitted, including URLs supplied via an environment variable; explicit destinations are unchanged.
+- Decode the last URL path component once, reject ambiguous or unsafe portable filenames before any network or filesystem operation, and disregard redirects and response-supplied filenames.
+- Preserve no-clobber and resumable-download behavior; exercise inference, custom destinations, redirects, credentials, rejection and interruption/recovery in loopback CLI tests.
+
 ## 0.6.1-rc.3 (optional Windows installation)
 
 - Add checksummed offline install/uninstall scripts to the Windows ZIP. Install per user with persistent PATH registration, preserve existing PATH entries, retain portable mode and reject unrecognized installation contents.

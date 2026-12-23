@@ -1,7 +1,7 @@
 # CLI usage
 
 ```text
-fastget URL --output PATH [--workers 1..16] [--no-resume] [--sha256 HEX] [--max-rate BPS] [--adaptive] [--json]
+fastget URL [--output PATH] [--workers 1..16] [--no-resume] [--sha256 HEX] [--max-rate BPS] [--adaptive] [--json]
 fastget manifest FILE --output-dir DIR [--jobs 1..8] [--cache-dir DIR] [--json]
 ```
 
@@ -9,6 +9,21 @@ fastget manifest FILE --output-dir DIR [--jobs 1..8] [--cache-dir DIR] [--json]
 - `--max-rate` is a byte-per-second budget shared by the workers of one download. Manifest mode limits concurrent downloads through `--jobs`; it does not accept a rate limit.
 - `--sha256` verifies the completed output against a trusted 64-character hexadecimal digest. Without an expected hash, the CLI still reports the calculated digest.
 - The JSON success report includes `bytes`, `workers`, `elapsed_seconds`, `sha256`, `reused_bytes`, `retries`, and `cache_hit`. A cache hit uses zero workers. Transfer errors return nonzero status and, with `--json`, an error object.
+
+## Choosing a destination
+
+Starting with v0.6.1-rc.4, single-file downloads can omit `--output`:
+
+```text
+fastget https://example.com/files/archive.zip
+fastget https://example.com/files/archive.zip --output custom.zip
+```
+
+The first command selects `archive.zip` in the current working directory. Fastget uses only the original URL's final path component, percent-decodes it once, and ignores query strings, fragments, redirects and `Content-Disposition` filenames. The same rule applies to `--url-env NAME`. Choose `--output` explicitly if a URL ends in a slash or has no safe filename, or if its final component contains an opaque token or sensitive name.
+
+Inference requires a portable, unambiguous filename: no separators, traversal segments, controls, Windows device names or reserved characters, leading/trailing whitespace, trailing dots, or names longer than 240 UTF-8 bytes (to leave room for resume state). An invalid inferred filename fails before networking or creating files; pass a desired path with `--output` instead. Existing completed files are never overwritten.
+
+A repeated URL from the same working directory resolves to the same filename and can reuse saved parts under the existing resume rules. `status` and `discard` still require that exact output path. Manifest jobs still specify their destinations explicitly. Human output displays an inferred basename for direct-URL downloads; URLs provided through environment variables are not printed. JSON fields are unchanged.
 
 ## Scripting contract
 
