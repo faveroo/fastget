@@ -3,6 +3,9 @@ name = "fastget"
 version = "0.6.1"
 edition = "2021"
 rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/faveroo/fastget"
+publish = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

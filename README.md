@@ -8,9 +8,9 @@ A resumable, verifiable HTTP downloader in Rust for large files and automation.
 
 ## Download
 
-Get the Windows x64 ZIP or Linux x64 tar.gz from [GitHub Releases](https://github.com/faveroo/fastget/releases), plus its matching `.sha256` file. If no release is listed, use a successful [CI build](https://github.com/faveroo/fastget/actions). Extract only after verifying the package hash, then validate the included `SHA256SUMS`. See the [step-by-step install guide](docs/install.md). No installation or administrator privileges are needed.
+Get the Windows x64 ZIP or Linux x64 tar.gz from [GitHub Releases](https://github.com/faveroo/fastget/releases), plus its matching `.sha256` file. Extract only after verifying the package hash, then validate the included `SHA256SUMS`. See the [step-by-step install guide](docs/install.md). No installation or administrator privileges are needed.
 
-This is a private release candidate; it is not a stable v1.0. Repository access is required to download.
+**Public beta:** release candidates are not stable v1.0 releases. This Rust project is maintained at `faveroo/fastget` and is unrelated to other downloaders with the same name.
 
 ## Quick start (Windows PowerShell)
 
@@ -53,5 +53,6 @@ CI tests Windows, Linux and Rust 1.89; it also builds checksummed portable packa
 
 - [CLI reference](docs/cli.md): flags, JSON, authentication, manifests and cache.
 - [Install and verify](docs/install.md) · [Security](docs/security.md)
+- [MIT license](LICENSE) · [Report a security vulnerability](SECURITY.md)
 - [Roadmap](docs/roadmap.md) · [Release readiness](docs/release-readiness.md) · [Changelog](CHANGELOG.md)
 - Historical benchmarks: [v0.1](benchmarks/results/README.md), [v0.4](benchmarks/v2/results/README.md), [v0.5](benchmarks/v5/results/README.md).
