@@ -25,7 +25,7 @@ foreach ($line in Get-Content .\SHA256SUMS) {
 
 No administrative install is required. Starting with 0.6.1-rc.3, the verified Windows ZIP also includes optional offline installation scripts. Older ZIPs remain portable.
 
-### Install for your Windows user
+### Install for your Windows user (Windows PowerShell 5.1 or PowerShell 7)
 
 After verifying the outer ZIP, all its inner files (including the scripts), and the intended source commit using the procedure above, run:
 

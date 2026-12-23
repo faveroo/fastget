@@ -44,6 +44,9 @@ $originalProcess = [string] $env:Path
 $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $originalLocation = Get-Location
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('fastget-installer-test-' + [Guid]::NewGuid().ToString('N'))
+$initialOwnedDirectories = if (Test-Path -LiteralPath $parent) { @(Get-ChildItem -LiteralPath $parent -Directory -Force -Filter '.fastget-*' | Select-Object -ExpandProperty Name) } else { @() }
+$initialOwnedNames = ($initialOwnedDirectories | Sort-Object) -join ';'
+$shell = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh' }
 $expectedVersion = 'fastget ' + (Get-Content -LiteralPath (Join-Path $Package 'BUILD.json') -Raw | ConvertFrom-Json).version
 if (Test-Path -LiteralPath $dest) { throw 'Installer test requires an isolated Windows user with no existing Fastget installation.' }
 
@@ -86,7 +89,7 @@ try {
     Assert-Path "$sentinel;$dest" ExpandString
     Assert-True ((Get-Command fastget).Source -eq $exe) 'Fastget not resolved from another current directory.'
     Assert-True ((& fastget --version) -eq $expectedVersion) 'Installed executable version differs.'
-    $child = & pwsh -NoProfile -NonInteractive -Command 'fastget --version'
+    $child = & $shell -NoProfile -NonInteractive -Command 'fastget --version'
     Assert-True ($LASTEXITCODE -eq 0 -and $child -eq $expectedVersion) 'New process could not invoke installed Fastget.'
 
     & $install
@@ -152,6 +155,9 @@ try {
     & $uninstall
     Assert-Path 'C:\keep-me' String
     Assert-True ([Environment]::GetEnvironmentVariable('Path', 'Machine') -ceq $machine) 'Machine PATH was changed.'
+    $finalOwnedNames = (Get-ChildItem -LiteralPath $parent -Directory -Force -Filter '.fastget-*' | Select-Object -ExpandProperty Name | Sort-Object) -join ';'
+    Assert-True ($finalOwnedNames -ceq $initialOwnedNames) 'Successful installations left staging or retired directories.'
+    Write-Host ('PowerShell version: ' + $PSVersionTable.PSVersion)
     Write-Host 'Windows installer checks passed: tamper refusal, unowned directory, user PATH, new process, repeat, upgrade, uninstall, unknown file, equivalent preexisting path, absent path, command conflict, machine PATH.'
 } finally {
     Set-Location -LiteralPath $originalLocation.Path
