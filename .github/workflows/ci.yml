@@ -41,6 +41,28 @@ jobs:
           python tests/usability_integration.py ${{ matrix.executable }}
       - name: Package and smoke-test extracted executable
         run: python scripts/package.py --binary ${{ matrix.executable }} --target ${{ matrix.package-target }} --commit ${{ github.sha }} --output packages
+      - name: Test Windows user installation (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $zips = @(Get-ChildItem -LiteralPath packages -Filter '*-windows-x64.zip')
+          if ($zips.Count -ne 1) { throw 'Expected exactly one Windows package' }
+          $extracted = Join-Path $env:RUNNER_TEMP 'fastget-user-install-package'
+          if (Test-Path -LiteralPath $extracted) { throw 'Extraction directory already exists' }
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $extracted
+          ./tests/windows_install.ps1 -Package $extracted
+      - name: Test Windows user installation (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 4
+        run: |
+          $zips = @(Get-ChildItem -LiteralPath packages -Filter '*-windows-x64.zip')
+          if ($zips.Count -ne 1) { throw 'Expected exactly one Windows package' }
+          $extracted = Join-Path $env:RUNNER_TEMP 'fastget-user-install-package-winps'
+          if (Test-Path -LiteralPath $extracted) { throw 'Extraction directory already exists' }
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $extracted
+          ./tests/windows_install.ps1 -Package $extracted
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fastget-portable-${{ matrix.package-target }}

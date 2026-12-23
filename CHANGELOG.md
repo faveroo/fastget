@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1-rc.3 (optional Windows installation)
+
+- Add checksummed offline install/uninstall scripts to the Windows ZIP. Install per user with persistent PATH registration, preserve existing PATH entries, retain portable mode and reject unrecognized installation contents.
+- Exercise actual user registry changes, command invocation and removal on a disposable Windows CI runner. No downloader engine/version changes.
+
 ## 0.6.1-rc.2 (public beta packaging)
 
 - Publish under MIT, preserve reviewed locked Cargo dependency notices in both portable archives and verify their checksums alongside the executable.
