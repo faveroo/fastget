@@ -53,8 +53,8 @@ struct Download {
     /// Read one line containing a bearer token from standard input (HTTPS only).
     #[arg(long)]
     bearer_stdin: bool,
-    /// Destination file (must not already exist).
-    #[arg(short, long, value_name = "PATH", required = true)]
+    /// Destination file (defaults to the original URL's safe final filename).
+    #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
     /// Maximum parallel requests; use 1 to download sequentially.
     #[arg(short, long, default_value_t = 4, value_parser = parse_workers)]
@@ -96,6 +96,124 @@ struct DiscardCommand {
 }
 fn invalid(message: &'static str) -> Error {
     io::Error::new(io::ErrorKind::InvalidInput, message).into()
+}
+
+// Decode percent escapes exactly once. URL paths do not use form-encoding,
+// so '+' is a literal plus rather than a space.
+fn decode_segment(segment: &str) -> Option<Vec<u8>> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let low = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    Some(decoded)
+}
+
+fn safe_filename(name: &str) -> bool {
+    // Leave room for the resumable state directory's leading dot and suffix
+    // on filesystems with a 255-byte filename component limit.
+    if name.is_empty()
+        || name.len() > 240
+        || name.trim() != name
+        || name.ends_with('.')
+        || name.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                || matches!(ch, '\u{061c}' | '\u{feff}')
+                || ('\u{200b}'..='\u{200f}').contains(&ch)
+                || ('\u{202a}'..='\u{202e}').contains(&ch)
+                || ('\u{2060}'..='\u{206f}').contains(&ch)
+        })
+    {
+        return false;
+    }
+
+    // Windows device names are reserved even with an extension. Reject them
+    // on all platforms so the inferred destination is portable.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    for prefix in ["COM", "LPT"] {
+        if stem
+            .strip_prefix(prefix)
+            .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn infer_output(url: &str) -> Result<PathBuf, Error> {
+    fn no_filename() -> Error {
+        invalid("cannot infer a safe filename from the URL; pass --output PATH")
+    }
+
+    let parsed = reqwest::Url::parse(url).map_err(|_| no_filename())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || url.trim() != url
+        || url.chars().any(char::is_control)
+    {
+        return Err(no_filename());
+    }
+
+    // The URL parser normalizes dot segments and backslashes for HTTP(S).
+    // Check the original path first to avoid silently choosing a different
+    // local name from an ambiguous input. Ignore the query and fragment.
+    let (_, authority_and_path) = url.split_once("://").ok_or_else(no_filename)?;
+    let authority_and_path = authority_and_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority_and_path.contains('\\') {
+        return Err(no_filename());
+    }
+    let (authority, path) = authority_and_path.split_once('/').ok_or_else(no_filename)?;
+    if authority.is_empty() {
+        return Err(no_filename());
+    }
+    let mut original_name = Vec::new();
+    for segment in path.split('/') {
+        original_name = decode_segment(segment).ok_or_else(no_filename)?;
+        if original_name.as_slice() == b"." || original_name.as_slice() == b".." {
+            return Err(no_filename());
+        }
+    }
+
+    let last = parsed
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .and_then(decode_segment)
+        .ok_or_else(no_filename)?;
+    if last != original_name {
+        return Err(no_filename());
+    }
+    let name = String::from_utf8(last).map_err(|_| no_filename())?;
+    if !safe_filename(&name) {
+        return Err(no_filename());
+    }
+    Ok(PathBuf::from(name))
 }
 
 fn env_secret(name: &str, max: usize) -> Result<String, Error> {
@@ -388,13 +506,22 @@ async fn main() -> ExitCode {
                 (_, Some(url)) => url.clone(),
                 _ => return fail(invalid("pass a URL or --url-env"), args.json),
             };
+            let output = match &args.output {
+                Some(path) => path.clone(),
+                None => match infer_output(&url) {
+                    Ok(path) => path,
+                    Err(e) => return fail(e, args.json),
+                },
+            };
+            let display_inferred = args.output.is_none() && args.url_env.is_none() && !args.json;
+            let inferred_name = display_inferred.then(|| output.clone());
             let authorization = match auth(&args, &url) {
                 Ok(value) => value,
                 Err(e) => return fail(e, args.json),
             };
             let options = TransferOptions {
                 url,
-                output: args.output.expect("required output"),
+                output,
                 workers: args.workers,
                 resume: !args.no_resume,
                 expected_sha256: args.sha256,
@@ -417,6 +544,9 @@ async fn main() -> ExitCode {
                             report.bytes, report.elapsed_seconds, report.workers, report.reused_bytes, report.retries
                         );
                         println!("SHA-256: {}", report.sha256);
+                        if let Some(name) = inferred_name {
+                            println!("Saved as: {}", name.display());
+                        }
                     }
                     ExitCode::SUCCESS
                 }
@@ -469,9 +599,78 @@ mod tests {
     }
 
     #[test]
+    fn original_url_filename_inference() {
+        for (url, expected) in [
+            ("https://host.example/download/archive.zip", "archive.zip"),
+            ("HTTPS://host.example/a%20b.zip?sig=ignored#more", "a b.zip"),
+            ("https://host.example/%E2%82%AC.txt", "€.txt"),
+            ("https://host.example/a+b%25.txt", "a+b%.txt"),
+            ("https://host.example/%252F.zip", "%2F.zip"),
+            ("https://host.example/file.bin?next=/another.bin", "file.bin"),
+        ] {
+            assert_eq!(infer_output(url).unwrap(), PathBuf::from(expected));
+        }
+        let max = "a".repeat(240);
+        assert_eq!(
+            infer_output(&format!("https://host.example/{max}")).unwrap(),
+            PathBuf::from(max)
+        );
+        assert!(infer_output(&format!("https://host.example/{}", "a".repeat(241))).is_err());
+    }
+
+    #[test]
+    fn unsafe_or_ambiguous_inference_requires_explicit_output() {
+        for url in [
+            "https://host.example",
+            "https://host.example/",
+            "https://host.example/dir/?file=archive.zip",
+            "https://host.example/a/.",
+            "https://host.example/a/%2e",
+            "https://host.example/a/..",
+            "https://host.example/a/%2E%2e/b.zip",
+            "https://host.example/a/../b.zip",
+            "https://host.example/a\\b.zip",
+            "https://host.example/a%2fb.zip",
+            "https://host.example/a%5cb.zip",
+            "https://host.example/%2e%2e%2fsecret",
+            "https://host.example/a%3ab.txt",
+            "https://host.example/a%3fb.txt",
+            "https://host.example/a%00.txt",
+            "https://host.example/a%1b.txt",
+            "https://host.example/a%7F.txt",
+            "https://host.example/a%E2%80%AE.txt",
+            "https://host.example/%FF.txt",
+            "https://host.example/a%",
+            "https://host.example/a%GG",
+            "https://host.example/file.",
+            "https://host.example/file%20",
+            "https://host.example/%20file",
+            "https://host.example/nul.zip",
+            "https://host.example/CoM1.txt",
+            "https://host.example/LPT%C2%B9",
+            "https://host.example/PRN%20.txt",
+            "https://host.example/AUX",
+            "https://host.example/CONOUT$",
+            "https://user:secret@host.example/file",
+            "ftp://host.example/file",
+            "https:host.example/file",
+        ] {
+            let error = infer_output(url).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "cannot infer a safe filename from the URL; pass --output PATH"
+            );
+        }
+    }
+
+    #[test]
     fn parser_remains_backward_compatible() {
         let url = "https://example.com/test";
-        assert!(Cli::try_parse_from(["fastget", url]).is_err());
+        let inferred = Cli::try_parse_from(["fastget", url]).unwrap();
+        assert!(inferred.download.output.is_none());
+        assert!(Cli::try_parse_from(["fastget", "--url-env", "URL"]).is_ok());
+        assert!(Cli::try_parse_from(["fastget", "status"]).is_err());
+        assert!(Cli::try_parse_from(["fastget", "discard", "--yes"]).is_err());
         for bad in ["0", "-1", "17", "abc"] {
             assert!(Cli::try_parse_from(["fastget", url, "-o", "test", "-w", bad]).is_err());
         }

@@ -70,18 +70,18 @@ Check that `BUILD.json` identifies the intended commit and platform; the run's s
 
 ## First verified download on Linux
 
-Run from the verified extracted directory:
+Run from the directory where you want to save the file, using the executable in your verified extracted directory (the example assumes that directory is the current one):
 
 ```sh
 url=https://nodejs.org/dist/v24.11.1/node-v24.11.1-win-x64.zip
 sha=5355ae6d7c49eddcfde7d34ac3486820600a831bf81dc3bdca5c8db6a9bb0e76
-./fastget "$url" --output node.zip --workers 4 --sha256 "$sha"
-# After interrupting the running command with Ctrl+C, use the identical path and URL:
-./fastget status --output node.zip
-./fastget "$url" --output node.zip --workers 4 --sha256 "$sha" --json
+./fastget "$url" --sha256 "$sha"
+# After interrupting the running command with Ctrl+C, use the identical URL and directory:
+./fastget status --output node-v24.11.1-win-x64.zip
+./fastget "$url" --sha256 "$sha" --json
 ```
 
-The example downloads an authorized public test artifact; it does not install Node.js. The expected digest comes from the [publisher checksum file](https://nodejs.org/dist/v24.11.1/SHASUMS256.txt). On either platform, the resume command is identical to the original download apart from optional JSON formatting. If the transfer already completed, Fastget will refuse to overwrite the destination instead of resuming.
+Omitting `--output` requires RC4 or newer and saves the file using its original URL filename. For older releases or a custom local name, supply `--output node.zip` in both download commands and use `node.zip` for status. On installed Windows, run `fastget` in your desired download directory instead of `./fastget`. The example downloads an authorized public test artifact; it does not install Node.js. The expected digest comes from the [publisher checksum file](https://nodejs.org/dist/v24.11.1/SHASUMS256.txt). On either platform, the resume command is identical to the original download apart from optional JSON formatting. If the transfer already completed, Fastget will refuse to overwrite the destination instead of resuming.
 
 ## Rebuild a package from source
 
