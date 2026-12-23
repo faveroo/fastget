@@ -23,3 +23,7 @@ The output directory must not exist. The fixed matrix comprises 2,400 MiB of use
 - This is a stable, non-hostile fixture: guarantees are not identical (Fastget checks validators and creates resumable state), and defaults, architectures or versions differ. Small samples and shared CI runners can be noisy. Do not claim universal speedup, physical-disk performance or real WAN behavior.
 
 See `runs.csv`, `metadata.json` and the generated markdown table in each run's results. Actual consented multi-network pilots and a stable v1.0 release remain separate gates.
+
+## Recorded results
+
+- [Linux, 2026-12-23](results/linux-2026-12-23/README.md): 60/60 independent size and digest checks; exact CI provenance and raw CSV preserved.
